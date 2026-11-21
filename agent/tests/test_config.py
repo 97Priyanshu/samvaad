@@ -31,6 +31,45 @@ def test_config_loads_successfully_when_all_variables_present():
         assert settings.GEMINI_API_KEY == "test_gemini_key"
         assert settings.SARVAM_STT_LANGUAGE == "hi-IN"
         assert settings.SARVAM_TTS_SPEAKER == "shubh"
+        assert settings.GEMINI_MODEL == "gemini-3.5-flash-lite"
+        assert settings.GEMINI_THINKING_LEVEL == "low"
+        assert settings.GEMINI_MAX_OUTPUT_TOKENS == 150
+
+
+def test_custom_gemini_thinking_level_and_max_output_tokens():
+    """Verify custom GEMINI_THINKING_LEVEL and GEMINI_MAX_OUTPUT_TOKENS are properly parsed."""
+    custom_env = dict(MOCK_VALID_ENV)
+    custom_env["GEMINI_THINKING_LEVEL"] = "minimal"
+    custom_env["GEMINI_MAX_OUTPUT_TOKENS"] = "200"
+
+    with patch.dict(os.environ, custom_env, clear=True):
+        settings = load_config(reload=True, load_env=False)
+        assert settings.GEMINI_THINKING_LEVEL == "minimal"
+        assert settings.GEMINI_MAX_OUTPUT_TOKENS == 200
+
+
+def test_invalid_gemini_thinking_level_raises_error():
+    """Verify unsupported thinking level raises ValueError naming allowed values."""
+    invalid_env = dict(MOCK_VALID_ENV)
+    invalid_env["GEMINI_THINKING_LEVEL"] = "high"
+
+    with patch.dict(os.environ, invalid_env, clear=True):
+        with pytest.raises(ValueError) as exc_info:
+            load_config(reload=True, load_env=False)
+        assert "Invalid GEMINI_THINKING_LEVEL" in str(exc_info.value)
+        assert "'low' or 'minimal'" in str(exc_info.value)
+
+
+def test_invalid_gemini_max_output_tokens_raises_error():
+    """Verify non-integer or non-positive max output tokens raises ValueError."""
+    for invalid_val in ["abc", "-10", "0"]:
+        invalid_env = dict(MOCK_VALID_ENV)
+        invalid_env["GEMINI_MAX_OUTPUT_TOKENS"] = invalid_val
+
+        with patch.dict(os.environ, invalid_env, clear=True):
+            with pytest.raises(ValueError) as exc_info:
+                load_config(reload=True, load_env=False)
+            assert "Invalid GEMINI_MAX_OUTPUT_TOKENS" in str(exc_info.value)
 
 
 def test_missing_single_required_var_raises_clear_error():

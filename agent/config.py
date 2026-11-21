@@ -47,7 +47,9 @@ class Settings:
 
     # Google Gemini LLM
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_THINKING_LEVEL: str = "low"
+    GEMINI_MAX_OUTPUT_TOKENS: int = 150
 
     # Optional OpenAI LLM fallback
     OPENAI_API_KEY: str | None = None
@@ -103,6 +105,24 @@ def load_config(
             f"Please configure them in your agent/.env file (see agent/.env.example)."
         )
 
+    # Validate GEMINI_THINKING_LEVEL
+    gemini_thinking_level = os.environ.get("GEMINI_THINKING_LEVEL", "low").strip().lower()
+    if gemini_thinking_level not in ("low", "minimal"):
+        raise ValueError(
+            f"Invalid GEMINI_THINKING_LEVEL: '{gemini_thinking_level}'. Allowed values are 'low' or 'minimal'."
+        )
+
+    # Validate GEMINI_MAX_OUTPUT_TOKENS
+    max_tokens_raw = os.environ.get("GEMINI_MAX_OUTPUT_TOKENS", "150").strip()
+    try:
+        gemini_max_output_tokens = int(max_tokens_raw)
+        if gemini_max_output_tokens <= 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            f"Invalid GEMINI_MAX_OUTPUT_TOKENS: '{max_tokens_raw}'. Must be a positive integer."
+        )
+
     settings = Settings(
         LIVEKIT_URL=os.environ["LIVEKIT_URL"].strip(),
         LIVEKIT_API_KEY=os.environ["LIVEKIT_API_KEY"].strip(),
@@ -116,7 +136,9 @@ def load_config(
         SARVAM_TTS_MODEL=os.environ.get("SARVAM_TTS_MODEL", "bulbul:v3").strip(),
         SARVAM_TTS_SPEAKER=os.environ.get("SARVAM_TTS_SPEAKER", "shubh").strip(),
         GEMINI_API_KEY=os.environ["GEMINI_API_KEY"].strip(),
-        GEMINI_MODEL=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip(),
+        GEMINI_MODEL=os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip(),
+        GEMINI_THINKING_LEVEL=gemini_thinking_level,
+        GEMINI_MAX_OUTPUT_TOKENS=gemini_max_output_tokens,
         OPENAI_API_KEY=os.environ.get("OPENAI_API_KEY", "").strip() or None,
     )
 
