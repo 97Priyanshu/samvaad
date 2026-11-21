@@ -17,10 +17,12 @@ I'm building "Samvaad", a Hindi/Hinglish voice receptionist for a clinic.
 1. Keep code simple, readable, and idiomatic.
 2. Put business logic in `clinic/services/` (never in views).
 3. Write pytest tests for every feature in `clinic/tests/`.
-4. Never hardcode secrets (use `.env` via `python-dotenv`).
-5. After each task, report modified files and how to run tests.
-6. Do not touch `agent/` or `frontend/` until scheduled.
-7. Never guess credentials or touch services outside this project's `docker-compose`. If something is blocked, stop and ask.
+4. Never hardcode, print, or guess secrets or credentials (use `.env` via `python-dotenv`).
+5. Never modify `.env` files unless explicitly asked.
+6. Work on one step at a time and report the files changed.
+7. After each task, report modified files and how to run tests.
+8. Do not touch `agent/` or `frontend/` until scheduled.
+9. Never guess credentials or touch services outside this project's `docker-compose`. If something is blocked, stop and ask.
 
 ---
 
@@ -120,3 +122,50 @@ sync_call(
     turns: list[dict] = []             # [{"role": "user"|"agent", "text": "...", "total_latency_ms": 450}, ...]
 ) -> Call
 ```
+
+---
+
+## Phase 2 Status
+
+### Progress & Next Steps
+- **Done**:
+  - Phase 2 step 1: Agent scaffold (`agent/main.py`, `agent/README.md`, basic worker setup).
+  - Phase 2 step 1.5: Strongly typed settings in `agent/config.py` with fail-fast validation.
+  - LLM latency tuning: Model selection (`gemini-3.5-flash-lite`), thinking level configuration (`GEMINI_THINKING_LEVEL=low`), max tokens (`GEMINI_MAX_OUTPUT_TOKENS=150`), and worker `prewarm` hook in `agent/main.py` eliminating ~1.3 s cold-start latency.
+  - Phase 2 step 2: Backend HTTP client in `agent/clinic_client.py` (typed client covering all 9 endpoints, live-call timeouts, retry policies, exception mapping, privacy masking, unit tests with MockTransport).
+- **Next**:
+  - Phase 2 step 3: Agent tool functions and LiveKit receptionist integration.
+
+### Providers & Configuration
+- **STT**: Sarvam AI (`saaras:v4`, `hi-IN`, `flush_signal=True`)
+- **TTS**: Sarvam AI Bulbul (`bulbul:v3`, speaker `shubh`)
+- **LLM**: Gemini `gemini-3.5-flash-lite` with `GEMINI_THINKING_LEVEL=low` and `GEMINI_MAX_OUTPUT_TOKENS=150`
+- **Turn Detection & Endpointing**:
+  - `MIN_ENDPOINTING_DELAY=0.07` is intentional (Sarvam's LiveKit guide recommends it with `turn_detection="stt"`); do not change it without testing by voice.
+
+### Latency Benchmark Results
+Benchmarked using `agent/scripts/llm_latency_bench.py`:
+- `gemini-3.5-flash-lite`: Succeeded 5/5 with a median first-token time of about 0.95–1.0 s.
+- `gemini-3.1-flash-lite` and `gemini-3.5-flash`: Unreliable (503s/timeouts) when tested.
+
+### How to Run
+- **Environment**: Windows 11, PowerShell
+- **Execution Commands**:
+  ```powershell
+  cd agent
+  .\.venv\Scripts\Activate.ps1
+  pytest
+  python main.py console --text   # Note: text mode garbles typed Hindi, so test Hindi by voice
+  python main.py console          # Test with audio (microphone & speakers)
+  ```
+
+### Known Issues
+- Occasional LLM latency spikes (one 4.8 s seen).
+- Agent currently answers off-topic questions (persona prompt pending).
+- Console mode shows a deprecation notice from upstream LiveKit.
+
+### Core Development Rules
+- Never print or guess secrets or credentials.
+- Never modify `.env` files unless explicitly asked.
+- Do not touch services outside this project's `docker-compose`.
+- Work on one step at a time and report the files changed.
