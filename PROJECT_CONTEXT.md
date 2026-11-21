@@ -64,17 +64,17 @@ All endpoints are mounted under `/api/`.
 
 ## Agent Tool Contract (LiveKit Voice Worker)
 
-When implementing the LiveKit Voice Agent in `agent/`, the agent will execute the following tool functions over HTTP using header `X-Agent-Key: <AGENT_API_KEY>`:
+When implementing the LiveKit Voice Agent in `agent/`, the agent executes tool functions using an asynchronous backend client (`ClinicClient` from `agent/clinic_client.py` backed by `httpx.AsyncClient`). The client is async, never blocks the asyncio event loop, and should be created once per call and reused across tool invocations. All requests authenticate over HTTP using header `X-Agent-Key: <AGENT_API_KEY>`:
 
 ```python
 # 1. Doctor Directory
-get_doctors() -> list[Doctor]
+async def get_doctors() -> list[Doctor]
 
 # 2. Check Available Slots
-get_available_slots(doctor_id: int, date: str) -> list[str]  # e.g., ["2027-01-04T09:00:00+05:30", ...]
+async def get_available_slots(doctor_id: int, date: str) -> list[str]  # e.g., ["2027-01-04T09:00:00+05:30", ...]
 
 # 3. Book Appointment
-book_appointment(
+async def book_appointment(
     doctor_id: int,
     start_time: str,      # ISO 8601 with offset or Asia/Kolkata
     patient_name: str,
@@ -83,13 +83,13 @@ book_appointment(
 ) -> Appointment
 
 # 4. Lookup Upcoming Appointments
-get_upcoming_appointments(phone: str) -> list[Appointment]
+async def get_upcoming_appointments(phone: str) -> list[Appointment]
 
 # 5. Cancel Appointment
-cancel_appointment(appointment_id: int, caller_phone: str) -> Appointment
+async def cancel_appointment(appointment_id: int, caller_phone: str) -> Appointment
 
 # 6. Reschedule Appointment
-reschedule_appointment(
+async def reschedule_appointment(
     appointment_id: int,
     new_start_time: str,
     caller_phone: str,
@@ -97,12 +97,12 @@ reschedule_appointment(
 ) -> Appointment
 
 # 7. Clinic Knowledge / FAQ Lookup
-get_clinic_info(topic: str | None = None) -> ClinicInfo | list[ClinicInfo]
+async def get_clinic_info(topic: str | None = None) -> ClinicInfo | list[ClinicInfo]
 # Common topics: "address", "timings", "fees", "services", "documents",
 #                "parking", "emergency", "payment-methods", "pharmacy", "insurance"
 
 # 8. Create Escalation / Support Ticket
-create_ticket(
+async def create_ticket(
     reason: str,
     caller_name: str = "",
     caller_phone: str = "",
@@ -112,7 +112,7 @@ create_ticket(
 ) -> Ticket
 
 # 9. Sync Call Transcript & Summary
-sync_call(
+async def sync_call(
     room_name: str,
     caller_phone: str = "",
     ended_at: str | None = None,
@@ -132,7 +132,7 @@ sync_call(
   - Phase 2 step 1: Agent scaffold (`agent/main.py`, `agent/README.md`, basic worker setup).
   - Phase 2 step 1.5: Strongly typed settings in `agent/config.py` with fail-fast validation.
   - LLM latency tuning: Model selection (`gemini-3.5-flash-lite`), thinking level configuration (`GEMINI_THINKING_LEVEL=low`), max tokens (`GEMINI_MAX_OUTPUT_TOKENS=150`), and worker `prewarm` hook in `agent/main.py` eliminating ~1.3 s cold-start latency.
-  - Phase 2 step 2: Backend HTTP client in `agent/clinic_client.py` (typed client covering all 9 endpoints, live-call timeouts, retry policies, exception mapping, privacy masking, unit tests with MockTransport).
+  - Phase 2 step 2: Backend HTTP client in `agent/clinic_client.py` (asynchronous `httpx.AsyncClient` covering all 9 endpoints, live-call timeouts, retry policies, exception mapping, privacy masking, unit tests with MockTransport). The client is async and should be created once per call and reused.
 - **Next**:
   - Phase 2 step 3: Agent tool functions and LiveKit receptionist integration.
 

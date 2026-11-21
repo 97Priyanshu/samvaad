@@ -1,4 +1,4 @@
-"""Tests for agent/clinic_client.py using httpx.MockTransport."""
+"""Tests for agent/clinic_client.py using httpx.MockTransport and anyio."""
 
 from __future__ import annotations
 
@@ -27,13 +27,15 @@ from clinic_client import (
     mask_phone,
 )
 
+pytestmark = pytest.mark.anyio
+
 TEST_BASE_URL = "http://testserver"
 TEST_API_KEY = "test-agent-api-key-98765"
 
 
 @pytest.fixture
-def mock_router():
-    """Stateful HTTP mock router using httpx.MockTransport."""
+async def mock_router():
+    """Stateful HTTP mock router using httpx.MockTransport with async client."""
     routes: dict[tuple[str, str], Any] = {}
     recorded_requests: list[httpx.Request] = []
 
@@ -60,12 +62,12 @@ def mock_router():
         return current
 
     transport = httpx.MockTransport(handler)
-    client = ClinicClient(
+    async with ClinicClient(
         base_url=TEST_BASE_URL,
         agent_api_key=TEST_API_KEY,
         transport=transport,
-    )
-    return client, set_route, recorded_requests
+    ) as client:
+        yield client, set_route, recorded_requests
 
 
 # ============================================================================
@@ -73,11 +75,11 @@ def mock_router():
 # ============================================================================
 
 
-def test_agent_key_header_is_sent_on_all_requests(mock_router):
+async def test_agent_key_header_is_sent_on_all_requests(mock_router):
     client, set_route, recorded_requests = mock_router
     set_route("GET", "/api/doctors/", httpx.Response(200, json=[]))
 
-    client.get_doctors()
+    await client.get_doctors()
 
     assert len(recorded_requests) == 1
     req = recorded_requests[0]
@@ -89,7 +91,7 @@ def test_agent_key_header_is_sent_on_all_requests(mock_router):
 # ============================================================================
 
 
-def test_get_doctors_success(mock_router):
+async def test_get_doctors_success(mock_router):
     client, set_route, recorded_requests = mock_router
     payload = [
         {
@@ -109,7 +111,7 @@ def test_get_doctors_success(mock_router):
     ]
     set_route("GET", "/api/doctors/", httpx.Response(200, json=payload))
 
-    doctors = client.get_doctors()
+    doctors = await client.get_doctors()
 
     assert len(doctors) == 2
     assert isinstance(doctors[0], Doctor)
@@ -120,7 +122,7 @@ def test_get_doctors_success(mock_router):
     assert recorded_requests[0].url.path == "/api/doctors/"
 
 
-def test_get_available_slots_success(mock_router):
+async def test_get_available_slots_success(mock_router):
     client, set_route, recorded_requests = mock_router
     payload = {
         "doctor_id": 1,
@@ -134,7 +136,7 @@ def test_get_available_slots_success(mock_router):
     }
     set_route("GET", "/api/slots/", httpx.Response(200, json=payload))
 
-    slots = client.get_available_slots(doctor_id=1, date="2027-01-04")
+    slots = await client.get_available_slots(doctor_id=1, date="2027-01-04")
 
     assert len(slots) == 3
     assert slots[0] == "2027-01-04T09:00:00+05:30"
@@ -143,13 +145,13 @@ def test_get_available_slots_success(mock_router):
     assert req.url.params["date"] == "2027-01-04"
 
     # Also test get_slots_detail
-    detail = client.get_slots_detail(doctor_id=1, date="2027-01-04")
+    detail = await client.get_slots_detail(doctor_id=1, date="2027-01-04")
     assert isinstance(detail, SlotsResponse)
     assert detail.doctor_name == "Dr. Sunita Kapoor"
     assert len(detail.slots) == 3
 
 
-def test_book_appointment_success(mock_router):
+async def test_book_appointment_success(mock_router):
     client, set_route, recorded_requests = mock_router
     payload = {
         "id": 101,
@@ -169,7 +171,7 @@ def test_book_appointment_success(mock_router):
     }
     set_route("POST", "/api/appointments/", httpx.Response(201, json=payload))
 
-    appt = client.book_appointment(
+    appt = await client.book_appointment(
         doctor_id=1,
         start_time="2027-01-04T09:20:00+05:30",
         patient_name="Manish Kumar",
@@ -189,7 +191,7 @@ def test_book_appointment_success(mock_router):
     assert "room-123" in body
 
 
-def test_get_upcoming_appointments_success(mock_router):
+async def test_get_upcoming_appointments_success(mock_router):
     client, set_route, recorded_requests = mock_router
     payload = [
         {
@@ -211,7 +213,7 @@ def test_get_upcoming_appointments_success(mock_router):
     ]
     set_route("GET", "/api/appointments/", httpx.Response(200, json=payload))
 
-    appts = client.get_upcoming_appointments("9826123456")
+    appts = await client.get_upcoming_appointments("9826123456")
 
     assert len(appts) == 1
     assert isinstance(appts[0], Appointment)
@@ -219,7 +221,7 @@ def test_get_upcoming_appointments_success(mock_router):
     assert recorded_requests[0].url.params["phone"] == "9826123456"
 
 
-def test_cancel_appointment_success(mock_router):
+async def test_cancel_appointment_success(mock_router):
     client, set_route, recorded_requests = mock_router
     payload = {
         "id": 101,
@@ -239,7 +241,7 @@ def test_cancel_appointment_success(mock_router):
     }
     set_route("POST", "/api/appointments/101/cancel/", httpx.Response(200, json=payload))
 
-    appt = client.cancel_appointment(appointment_id=101, caller_phone="9826123456")
+    appt = await client.cancel_appointment(appointment_id=101, caller_phone="9826123456")
 
     assert isinstance(appt, Appointment)
     assert appt.id == 101
@@ -247,7 +249,7 @@ def test_cancel_appointment_success(mock_router):
     assert recorded_requests[0].url.path == "/api/appointments/101/cancel/"
 
 
-def test_reschedule_appointment_success(mock_router):
+async def test_reschedule_appointment_success(mock_router):
     client, set_route, recorded_requests = mock_router
     payload = {
         "id": 102,
@@ -267,7 +269,7 @@ def test_reschedule_appointment_success(mock_router):
     }
     set_route("POST", "/api/appointments/101/reschedule/", httpx.Response(200, json=payload))
 
-    new_appt = client.reschedule_appointment(
+    new_appt = await client.reschedule_appointment(
         appointment_id=101,
         new_start_time="2027-01-04T10:00:00+05:30",
         caller_phone="9826123456",
@@ -280,7 +282,7 @@ def test_reschedule_appointment_success(mock_router):
     assert recorded_requests[0].url.path == "/api/appointments/101/reschedule/"
 
 
-def test_get_clinic_info_single_topic_and_all(mock_router):
+async def test_get_clinic_info_single_topic_and_all(mock_router):
     client, set_route, recorded_requests = mock_router
 
     # 1. Single topic lookup
@@ -291,7 +293,7 @@ def test_get_clinic_info_single_topic_and_all(mock_router):
     }
     set_route("GET", "/api/clinic-info/", httpx.Response(200, json=single_payload))
 
-    info = client.get_clinic_info(topic="timings")
+    info = await client.get_clinic_info(topic="timings")
     assert isinstance(info, ClinicInfo)
     assert info.topic == "timings"
     assert "9:00 AM" in info.answer_text
@@ -304,13 +306,13 @@ def test_get_clinic_info_single_topic_and_all(mock_router):
     ]
     set_route("GET", "/api/clinic-info/", httpx.Response(200, json=all_payload))
 
-    all_infos = client.get_clinic_info()
+    all_infos = await client.get_clinic_info()
     assert isinstance(all_infos, list)
     assert len(all_infos) == 2
     assert all_infos[1].topic == "address"
 
 
-def test_create_ticket_success(mock_router):
+async def test_create_ticket_success(mock_router):
     client, set_route, recorded_requests = mock_router
     payload = {
         "id": 42,
@@ -328,7 +330,7 @@ def test_create_ticket_success(mock_router):
     }
     set_route("POST", "/api/tickets/", httpx.Response(201, json=payload))
 
-    ticket = client.create_ticket(
+    ticket = await client.create_ticket(
         reason="Needs to speak with a human receptionist urgently.",
         caller_name="Ramesh Singh",
         caller_phone="9826123456",
@@ -343,7 +345,7 @@ def test_create_ticket_success(mock_router):
     assert recorded_requests[0].url.path == "/api/tickets/"
 
 
-def test_sync_call_with_turns_success(mock_router):
+async def test_sync_call_with_turns_success(mock_router):
     client, set_route, recorded_requests = mock_router
     payload = {
         "id": 99,
@@ -379,7 +381,7 @@ def test_sync_call_with_turns_success(mock_router):
     }
     set_route("POST", "/api/calls/", httpx.Response(200, json=payload))
 
-    call = client.sync_call(
+    call = await client.sync_call(
         room_name="room-voice-001",
         caller_phone="9826123456",
         started_at="2027-01-04T12:00:00+05:30",
@@ -406,7 +408,7 @@ def test_sync_call_with_turns_success(mock_router):
 # ============================================================================
 
 
-def test_409_maps_to_slot_unavailable(mock_router):
+async def test_409_maps_to_slot_unavailable(mock_router):
     client, set_route, _ = mock_router
     set_route(
         "POST",
@@ -418,7 +420,7 @@ def test_409_maps_to_slot_unavailable(mock_router):
     )
 
     with pytest.raises(SlotUnavailable) as exc_info:
-        client.book_appointment(
+        await client.book_appointment(
             doctor_id=1,
             start_time="2027-01-04T09:20:00+05:30",
             patient_name="Second Patient",
@@ -433,7 +435,7 @@ def test_409_maps_to_slot_unavailable(mock_router):
     assert isinstance(exc, ClinicClientError)
 
 
-def test_400_maps_to_validation_failed_with_backend_message(mock_router):
+async def test_400_maps_to_validation_failed_with_backend_message(mock_router):
     client, set_route, _ = mock_router
     backend_detail = "doctor_id, start_time, patient_name, and patient_phone are required."
     set_route(
@@ -446,7 +448,7 @@ def test_400_maps_to_validation_failed_with_backend_message(mock_router):
     )
 
     with pytest.raises(ValidationFailed) as exc_info:
-        client.book_appointment(
+        await client.book_appointment(
             doctor_id=0,
             start_time="",
             patient_name="",
@@ -459,7 +461,7 @@ def test_400_maps_to_validation_failed_with_backend_message(mock_router):
     assert str(exc) == backend_detail
 
 
-def test_404_maps_to_not_found(mock_router):
+async def test_404_maps_to_not_found(mock_router):
     client, set_route, _ = mock_router
     set_route(
         "GET",
@@ -471,7 +473,7 @@ def test_404_maps_to_not_found(mock_router):
     )
 
     with pytest.raises(NotFound) as exc_info:
-        client.get_available_slots(doctor_id=9999, date="2027-01-04")
+        await client.get_available_slots(doctor_id=9999, date="2027-01-04")
 
     exc = exc_info.value
     assert exc.status_code == 404
@@ -479,7 +481,7 @@ def test_404_maps_to_not_found(mock_router):
     assert "Doctor '9999' not found" in str(exc)
 
 
-def test_403_phone_mismatch_maps_to_permission_denied(mock_router):
+async def test_403_phone_mismatch_maps_to_permission_denied(mock_router):
     client, set_route, _ = mock_router
     set_route(
         "POST",
@@ -491,7 +493,7 @@ def test_403_phone_mismatch_maps_to_permission_denied(mock_router):
     )
 
     with pytest.raises(PermissionDenied) as exc_info:
-        client.cancel_appointment(appointment_id=101, caller_phone="9999999999")
+        await client.cancel_appointment(appointment_id=101, caller_phone="9999999999")
 
     exc = exc_info.value
     assert exc.status_code == 403
@@ -499,7 +501,7 @@ def test_403_phone_mismatch_maps_to_permission_denied(mock_router):
     assert "does not match" in str(exc)
 
 
-def test_403_invalid_agent_key_maps_to_permission_denied(mock_router):
+async def test_403_invalid_agent_key_maps_to_permission_denied(mock_router):
     client, set_route, _ = mock_router
     set_route(
         "GET",
@@ -511,25 +513,25 @@ def test_403_invalid_agent_key_maps_to_permission_denied(mock_router):
     )
 
     with pytest.raises(PermissionDenied) as exc_info:
-        client.get_doctors()
+        await client.get_doctors()
 
     assert exc_info.value.status_code == 403
     assert "Invalid or missing X-Agent-Key header" in str(exc_info.value)
 
 
-def test_timeout_maps_to_backend_unavailable(mock_router):
+async def test_timeout_maps_to_backend_unavailable(mock_router):
     client, set_route, _ = mock_router
     req = httpx.Request("GET", f"{TEST_BASE_URL}/api/doctors/")
     set_route("GET", "/api/doctors/", httpx.ReadTimeout("Read timed out after 8.0s", request=req))
 
     with pytest.raises(BackendUnavailable) as exc_info:
-        client.get_doctors()
+        await client.get_doctors()
 
     assert "timed out" in str(exc_info.value)
     assert isinstance(exc_info.value.original_exc, httpx.ReadTimeout)
 
 
-def test_500_maps_to_backend_unavailable(mock_router):
+async def test_500_maps_to_backend_unavailable(mock_router):
     client, set_route, _ = mock_router
     set_route(
         "GET",
@@ -538,7 +540,7 @@ def test_500_maps_to_backend_unavailable(mock_router):
     )
 
     with pytest.raises(BackendUnavailable) as exc_info:
-        client.get_doctors()
+        await client.get_doctors()
 
     assert exc_info.value.status_code == 500
     assert "Backend error (500)" in str(exc_info.value)
@@ -549,7 +551,7 @@ def test_500_maps_to_backend_unavailable(mock_router):
 # ============================================================================
 
 
-def test_post_is_never_retried_on_connection_error(mock_router):
+async def test_post_is_never_retried_on_connection_error(mock_router):
     """Crucial for double-booking prevention: POSTs must never be retried automatically."""
     client, set_route, recorded_requests = mock_router
     req = httpx.Request("POST", f"{TEST_BASE_URL}/api/appointments/")
@@ -557,7 +559,7 @@ def test_post_is_never_retried_on_connection_error(mock_router):
     set_route("POST", "/api/appointments/", conn_error)
 
     with pytest.raises(BackendUnavailable) as exc_info:
-        client.book_appointment(
+        await client.book_appointment(
             doctor_id=1,
             start_time="2027-01-04T09:20:00+05:30",
             patient_name="Manish Kumar",
@@ -569,19 +571,19 @@ def test_post_is_never_retried_on_connection_error(mock_router):
     assert "Failed to connect to backend" in str(exc_info.value)
 
 
-def test_post_is_never_retried_on_timeout(mock_router):
+async def test_post_is_never_retried_on_timeout(mock_router):
     client, set_route, recorded_requests = mock_router
     req = httpx.Request("POST", f"{TEST_BASE_URL}/api/tickets/")
     set_route("POST", "/api/tickets/", httpx.ReadTimeout("Read timed out", request=req))
 
     with pytest.raises(BackendUnavailable):
-        client.create_ticket(reason="Emergency help")
+        await client.create_ticket(reason="Emergency help")
 
     # Exactly ONE attempt made
     assert len(recorded_requests) == 1
 
 
-def test_get_retries_once_on_connection_error_and_succeeds(mock_router):
+async def test_get_retries_once_on_connection_error_and_succeeds(mock_router):
     """GET requests are idempotent and should retry once on connection error."""
     client, set_route, recorded_requests = mock_router
     req = httpx.Request("GET", f"{TEST_BASE_URL}/api/doctors/")
@@ -590,7 +592,7 @@ def test_get_retries_once_on_connection_error_and_succeeds(mock_router):
 
     set_route("GET", "/api/doctors/", [first_attempt_exc, second_attempt_success])
 
-    doctors = client.get_doctors()
+    doctors = await client.get_doctors()
 
     assert len(doctors) == 1
     assert doctors[0].name == "Dr. Sunita"
@@ -598,7 +600,7 @@ def test_get_retries_once_on_connection_error_and_succeeds(mock_router):
     assert len(recorded_requests) == 2
 
 
-def test_get_connection_error_fails_after_two_attempts(mock_router):
+async def test_get_connection_error_fails_after_two_attempts(mock_router):
     client, set_route, recorded_requests = mock_router
     req = httpx.Request("GET", f"{TEST_BASE_URL}/api/doctors/")
     err1 = httpx.ConnectError("Connection dropped attempt 1", request=req)
@@ -607,7 +609,7 @@ def test_get_connection_error_fails_after_two_attempts(mock_router):
     set_route("GET", "/api/doctors/", [err1, err2])
 
     with pytest.raises(BackendUnavailable) as exc_info:
-        client.get_doctors()
+        await client.get_doctors()
 
     assert len(recorded_requests) == 2
     assert "Failed to connect to backend" in str(exc_info.value)
@@ -618,7 +620,7 @@ def test_get_connection_error_fails_after_two_attempts(mock_router):
 # ============================================================================
 
 
-def test_api_key_never_appears_in_logs(mock_router, caplog):
+async def test_api_key_never_appears_in_logs(mock_router, caplog):
     """Ensure the secret API key is never leaked in log records, repr, or error messages."""
     caplog.set_level(logging.DEBUG)
     client, set_route, _ = mock_router
@@ -629,7 +631,7 @@ def test_api_key_never_appears_in_logs(mock_router, caplog):
 
     # 1. Success request
     set_route("GET", "/api/doctors/", httpx.Response(200, json=[]))
-    client.get_doctors()
+    await client.get_doctors()
 
     # 2. 400 validation error
     set_route(
@@ -638,7 +640,7 @@ def test_api_key_never_appears_in_logs(mock_router, caplog):
         httpx.Response(400, json={"error": "missing_fields", "detail": "Missing fields"}),
     )
     with pytest.raises(ValidationFailed):
-        client.book_appointment(1, "2027-01-04T09:00:00+05:30", "Test", "9876543210")
+        await client.book_appointment(1, "2027-01-04T09:00:00+05:30", "Test", "9876543210")
 
     # 3. 409 slot unavailable
     set_route(
@@ -647,19 +649,19 @@ def test_api_key_never_appears_in_logs(mock_router, caplog):
         httpx.Response(409, json={"error": "slot_unavailable", "detail": "Conflict"}),
     )
     with pytest.raises(SlotUnavailable):
-        client.book_appointment(1, "2027-01-04T09:00:00+05:30", "Test", "9876543210")
+        await client.book_appointment(1, "2027-01-04T09:00:00+05:30", "Test", "9876543210")
 
     # 4. Connection error
     req = httpx.Request("GET", f"{TEST_BASE_URL}/api/slots/")
     set_route("GET", "/api/slots/", httpx.ConnectError("Conn failed", request=req))
     with pytest.raises(BackendUnavailable):
-        client.get_available_slots(1, "2027-01-04")
+        await client.get_available_slots(1, "2027-01-04")
 
     # Assert the secret key never appeared in any log output
     assert TEST_API_KEY not in caplog.text
 
 
-def test_full_phone_numbers_never_appear_in_logs(mock_router, caplog):
+async def test_full_phone_numbers_never_appear_in_logs(mock_router, caplog):
     """Ensure full 10-digit caller and patient phone numbers are always masked in logs."""
     caplog.set_level(logging.DEBUG)
     client, set_route, _ = mock_router
@@ -668,7 +670,7 @@ def test_full_phone_numbers_never_appear_in_logs(mock_router, caplog):
     raw_phone_2 = "+91 98765 43210"
 
     set_route("GET", "/api/appointments/", httpx.Response(200, json=[]))
-    client.get_upcoming_appointments(raw_phone_1)
+    await client.get_upcoming_appointments(raw_phone_1)
 
     set_route(
         "POST",
@@ -685,7 +687,7 @@ def test_full_phone_numbers_never_appear_in_logs(mock_router, caplog):
             },
         ),
     )
-    client.book_appointment(1, "2027-01-04T09:00:00+05:30", "Alok", raw_phone_2)
+    await client.book_appointment(1, "2027-01-04T09:00:00+05:30", "Alok", raw_phone_2)
 
     # Assert that neither full phone string appeared unmasked anywhere in the logs
     assert raw_phone_1 not in caplog.text
@@ -714,7 +716,7 @@ def test_mask_phone_utility():
 # ============================================================================
 
 
-def test_client_init_from_config(monkeypatch):
+async def test_client_init_from_config(monkeypatch):
     """Verify that ClinicClient loads BACKEND_BASE_URL and AGENT_API_KEY from config if not provided."""
     monkeypatch.setenv("LIVEKIT_URL", "wss://test.livekit.cloud")
     monkeypatch.setenv("LIVEKIT_API_KEY", "lk_key")
@@ -731,25 +733,33 @@ def test_client_init_from_config(monkeypatch):
     client = ClinicClient()
     assert client.base_url == "http://127.0.0.1:8000"
     assert client._agent_api_key == "agent_key_from_env"
-    client.close()
+    await client.aclose()
 
 
-def test_client_context_manager():
-    """Verify context manager protocol closes client."""
-    with ClinicClient(base_url="http://testserver", agent_api_key="test-key") as client:
+async def test_client_context_manager():
+    """Verify async context manager protocol closes client."""
+    async with ClinicClient(base_url="http://testserver", agent_api_key="test-key") as client:
         assert client.base_url == "http://testserver"
     assert client._client.is_closed
 
 
-def test_client_method_aliases(mock_router):
+async def test_client_explicit_aclose():
+    """Verify explicit await client.aclose() closes client."""
+    client = ClinicClient(base_url="http://testserver", agent_api_key="test-key")
+    assert not client._client.is_closed
+    await client.aclose()
+    assert client._client.is_closed
+
+
+async def test_client_method_aliases(mock_router):
     """Verify that method aliases (create_appointment, list_appointments, get_slots) work identically."""
     client, set_route, _ = mock_router
 
     set_route("GET", "/api/slots/", httpx.Response(200, json={"slots": ["2027-01-04T09:00:00+05:30"]}))
-    assert client.get_slots(1, "2027-01-04") == ["2027-01-04T09:00:00+05:30"]
+    assert await client.get_slots(1, "2027-01-04") == ["2027-01-04T09:00:00+05:30"]
 
     set_route("GET", "/api/appointments/", httpx.Response(200, json=[]))
-    assert client.list_appointments("9826123456") == []
+    assert await client.list_appointments("9826123456") == []
 
     set_route(
         "POST",
@@ -766,6 +776,5 @@ def test_client_method_aliases(mock_router):
             },
         ),
     )
-    appt = client.create_appointment(1, "2027-01-04T09:00:00+05:30", "Alok", "9826123456")
+    appt = await client.create_appointment(1, "2027-01-04T09:00:00+05:30", "Alok", "9826123456")
     assert appt.id == 1
-

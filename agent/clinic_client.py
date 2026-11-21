@@ -1,4 +1,4 @@
-"""Typed HTTP client for the Samvaad backend API.
+"""Typed asynchronous HTTP client for the Samvaad backend API.
 
 Provides strongly-typed access to the 9 agent-facing endpoints:
 1. Doctors directory: get_doctors()
@@ -11,7 +11,8 @@ Provides strongly-typed access to the 9 agent-facing endpoints:
 8. Support ticket creation: create_ticket()
 9. Call transcript & turn sync: sync_call()
 
-Designed for live voice calls with:
+Designed for live voice calls on an asyncio event loop with:
+- Non-blocking httpx.AsyncClient operations
 - Short connect/read timeouts (5s connect / 8s read)
 - Idempotent GET retry once on connection error
 - Strict NO-RETRY on POST requests (preventing double booking / duplicate tickets)
@@ -300,8 +301,8 @@ class ClinicClient:
         base_url: str | None = None,
         agent_api_key: str | None = None,
         timeout: httpx.Timeout | None = None,
-        transport: httpx.BaseTransport | None = None,
-        client: httpx.Client | None = None,
+        transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
+        client: httpx.AsyncClient | None = None,
     ) -> None:
         """Initialize the client.
 
@@ -324,7 +325,7 @@ class ClinicClient:
             self._client = client
             self._owns_client = False
         else:
-            self._client = httpx.Client(
+            self._client = httpx.AsyncClient(
                 base_url=self.base_url,
                 timeout=self.timeout,
                 transport=transport,
@@ -335,16 +336,30 @@ class ClinicClient:
     def __repr__(self) -> str:
         return f"ClinicClient(base_url='{self.base_url}', agent_api_key='***')"
 
-    def close(self) -> None:
-        """Close the underlying HTTP client session."""
+    async def aclose(self) -> None:
+        """Close the underlying async HTTP client session."""
         if self._owns_client:
-            self._client.close()
+            await self._client.aclose()
 
-    def __enter__(self) -> ClinicClient:
+    def close(self) -> None:
+        """Close the underlying HTTP client session synchronously if outside an event loop."""
+        import asyncio
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            loop.create_task(self.aclose())
+        else:
+            asyncio.run(self.aclose())
+
+    async def __aenter__(self) -> ClinicClient:
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        self.close()
+    async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        await self.aclose()
 
     # ------------------------------------------------------------------------
     # Internal Request & Response Handling
@@ -426,7 +441,7 @@ class ClinicClient:
                 response_data=data,
             )
 
-    def _send_request(
+    async def _send_request(
         self,
         method: str,
         path: str,
@@ -454,7 +469,7 @@ class ClinicClient:
 
         for attempt in range(1, max_attempts + 1):
             try:
-                response = self._client.request(
+                response = await self._client.request(
                     method=method,
                     url=url,
                     params=params,
@@ -491,20 +506,20 @@ class ClinicClient:
     # 1. Doctor Directory
     # ------------------------------------------------------------------------
 
-    def get_doctors(self) -> list[Doctor]:
+    async def get_doctors(self) -> list[Doctor]:
         """Fetch all active doctors from the clinic."""
         logger.info("Fetching active doctors")
-        data = self._send_request("GET", "/api/doctors/")
+        data = await self._send_request("GET", "/api/doctors/")
         return [Doctor.model_validate(item) for item in data]
 
     # ------------------------------------------------------------------------
     # 2. Check Available Slots
     # ------------------------------------------------------------------------
 
-    def get_available_slots(self, doctor_id: int | str, date: str) -> list[str]:
+    async def get_available_slots(self, doctor_id: int | str, date: str) -> list[str]:
         """Fetch available ISO appointment slots for a doctor on a specific date (YYYY-MM-DD)."""
         logger.info("Fetching available slots for doctor=%s, date=%s", doctor_id, date)
-        data = self._send_request(
+        data = await self._send_request(
             "GET",
             "/api/slots/",
             params={"doctor": str(doctor_id), "date": str(date)},
@@ -515,10 +530,10 @@ class ClinicClient:
             return [str(s) for s in data]
         return []
 
-    def get_slots_detail(self, doctor_id: int | str, date: str) -> SlotsResponse:
+    async def get_slots_detail(self, doctor_id: int | str, date: str) -> SlotsResponse:
         """Fetch available slots along with doctor and date metadata."""
         logger.info("Fetching slot details for doctor=%s, date=%s", doctor_id, date)
-        data = self._send_request(
+        data = await self._send_request(
             "GET",
             "/api/slots/",
             params={"doctor": str(doctor_id), "date": str(date)},
@@ -532,7 +547,7 @@ class ClinicClient:
     # 3. Book Appointment
     # ------------------------------------------------------------------------
 
-    def book_appointment(
+    async def book_appointment(
         self,
         doctor_id: int,
         start_time: str,
@@ -567,7 +582,7 @@ class ClinicClient:
         if call_id is not None:
             payload["call_id"] = call_id
 
-        data = self._send_request("POST", "/api/appointments/", json=payload)
+        data = await self._send_request("POST", "/api/appointments/", json=payload)
         return Appointment.model_validate(data)
 
     # Alias matching task instructions
@@ -577,10 +592,10 @@ class ClinicClient:
     # 4. Lookup Upcoming Appointments
     # ------------------------------------------------------------------------
 
-    def get_upcoming_appointments(self, phone: str) -> list[Appointment]:
+    async def get_upcoming_appointments(self, phone: str) -> list[Appointment]:
         """Look up all upcoming BOOKED appointments for a given phone number."""
         logger.info("Looking up upcoming appointments for phone='%s'", mask_phone(phone))
-        data = self._send_request("GET", "/api/appointments/", params={"phone": phone})
+        data = await self._send_request("GET", "/api/appointments/", params={"phone": phone})
         return [Appointment.model_validate(item) for item in data]
 
     # Alias
@@ -590,7 +605,7 @@ class ClinicClient:
     # 5. Cancel Appointment
     # ------------------------------------------------------------------------
 
-    def cancel_appointment(self, appointment_id: int, caller_phone: str) -> Appointment:
+    async def cancel_appointment(self, appointment_id: int, caller_phone: str) -> Appointment:
         """Cancel an existing appointment after verifying the caller's phone.
 
         Raises:
@@ -605,7 +620,7 @@ class ClinicClient:
             mask_phone(caller_phone),
         )
         payload = {"caller_phone": caller_phone}
-        data = self._send_request(
+        data = await self._send_request(
             "POST",
             f"/api/appointments/{appointment_id}/cancel/",
             json=payload,
@@ -616,7 +631,7 @@ class ClinicClient:
     # 6. Reschedule Appointment
     # ------------------------------------------------------------------------
 
-    def reschedule_appointment(
+    async def reschedule_appointment(
         self,
         appointment_id: int,
         new_start_time: str,
@@ -645,7 +660,7 @@ class ClinicClient:
         if doctor_id is not None:
             payload["doctor_id"] = doctor_id
 
-        data = self._send_request(
+        data = await self._send_request(
             "POST",
             f"/api/appointments/{appointment_id}/reschedule/",
             json=payload,
@@ -657,12 +672,12 @@ class ClinicClient:
     # ------------------------------------------------------------------------
 
     @overload
-    def get_clinic_info(self, topic: str) -> ClinicInfo: ...
+    async def get_clinic_info(self, topic: str) -> ClinicInfo: ...
 
     @overload
-    def get_clinic_info(self, topic: None = None) -> list[ClinicInfo]: ...
+    async def get_clinic_info(self, topic: None = None) -> list[ClinicInfo]: ...
 
-    def get_clinic_info(self, topic: str | None = None) -> ClinicInfo | list[ClinicInfo]:
+    async def get_clinic_info(self, topic: str | None = None) -> ClinicInfo | list[ClinicInfo]:
         """Fetch clinic information by topic slug or retrieve all knowledge topics.
 
         Raises:
@@ -670,7 +685,7 @@ class ClinicClient:
         """
         logger.info("Fetching clinic info for topic=%s", topic or "ALL")
         params = {"topic": topic.strip()} if topic and topic.strip() else None
-        data = self._send_request("GET", "/api/clinic-info/", params=params)
+        data = await self._send_request("GET", "/api/clinic-info/", params=params)
         if isinstance(data, list):
             return [ClinicInfo.model_validate(item) for item in data]
         return ClinicInfo.model_validate(data)
@@ -679,7 +694,7 @@ class ClinicClient:
     # 8. Create Escalation / Support Ticket
     # ------------------------------------------------------------------------
 
-    def create_ticket(
+    async def create_ticket(
         self,
         reason: str,
         caller_name: str = "",
@@ -713,14 +728,14 @@ class ClinicClient:
         if call_id is not None:
             payload["call_id"] = call_id
 
-        data = self._send_request("POST", "/api/tickets/", json=payload)
+        data = await self._send_request("POST", "/api/tickets/", json=payload)
         return Ticket.model_validate(data)
 
     # ------------------------------------------------------------------------
     # 9. Sync Call Transcript & Summary
     # ------------------------------------------------------------------------
 
-    def sync_call(
+    async def sync_call(
         self,
         room_name: str,
         caller_phone: str = "",
@@ -760,6 +775,6 @@ class ClinicClient:
         if ended_at is not None:
             payload["ended_at"] = ended_at
 
-        data = self._send_request("POST", "/api/calls/", json=payload)
+        data = await self._send_request("POST", "/api/calls/", json=payload)
         return Call.model_validate(data)
 
