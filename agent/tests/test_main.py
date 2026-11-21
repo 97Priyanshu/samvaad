@@ -6,7 +6,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 from livekit.agents import JobProcess
-from main import prewarm, server
+from main import SamvaadReceptionist, prewarm, server
 
 MOCK_ENV = {
     "LIVEKIT_URL": "wss://test.livekit.cloud",
@@ -43,4 +43,14 @@ def test_prewarm_hook_initializes_plugins_into_proc_userdata():
 def test_server_setup_fnc_is_configured_with_prewarm():
     """Verify that the AgentServer instance has prewarm registered as setup_fnc."""
     assert server.setup_fnc is prewarm
+
+
+def test_receptionist_instructions_built_at_session_init():
+    """Verify build_instructions is invoked per session start, injecting current date."""
+    with patch("main.build_instructions") as mock_build:
+        mock_build.return_value = "custom instructions"
+        agent = SamvaadReceptionist()
+        mock_build.assert_called_once()
+        assert agent.instructions == "custom instructions"
+
 

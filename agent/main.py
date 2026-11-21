@@ -10,6 +10,7 @@ Integrates:
 
 from __future__ import annotations
 
+from datetime import datetime
 import logging
 from typing import Any
 
@@ -25,6 +26,7 @@ from livekit.agents import (
 from livekit.plugins import google, sarvam
 
 from config import get_config
+from prompts import GREETING, build_instructions
 
 logger = logging.getLogger("samvaad.agent")
 
@@ -32,18 +34,9 @@ logger = logging.getLogger("samvaad.agent")
 class SamvaadReceptionist(Agent):
     """Hindi/Hinglish speaking receptionist agent for Samvaad clinic."""
 
-    def __init__(self) -> None:
+    def __init__(self, now: datetime | None = None) -> None:
         super().__init__(
-            instructions=(
-                "You are Samvaad (संवाद), a warm, polite, and helpful voice receptionist for a healthcare clinic. "
-                "Your role is to assist patients and callers over the phone.\n\n"
-                "Language Guidelines:\n"
-                "- Primary language: Hindi and natural conversational Hinglish (Hindi mixed with everyday English terms).\n"
-                "- Tone: Warm, respectful, and reassuring. Always use polite Hindi honorifics like 'आप', 'जी', 'नमस्ते'.\n"
-                "- Style: Keep sentences short, simple, and conversational. Do not use markdown, emojis, asterisks, or bullet points.\n"
-                "- Purpose: Assist patients with clinic inquiries, doctor appointments, timings, and general guidance.\n"
-                "- When greeting or acknowledging, be empathetic, patient, and welcoming."
-            ),
+            instructions=build_instructions(now),
         )
 
 
@@ -123,11 +116,7 @@ async def entrypoint(ctx: JobContext) -> None:
     await session.start(agent=agent, room=ctx.room)
 
     # 4. Greet the caller warmly in Hindi
-    greeting_text = (
-        "नमस्ते! मैं संवाद क्लिनिक का वॉइस रिसेप्शनिस्ट बोल रहा हूँ। "
-        "आज मैं आपकी क्या सहायता कर सकता हूँ?"
-    )
-    await session.say(greeting_text, allow_interruptions=True)
+    await session.say(GREETING, allow_interruptions=True)
 
 
 if __name__ == "__main__":
