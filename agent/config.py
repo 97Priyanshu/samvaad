@@ -1,0 +1,137 @@
+"""Configuration loader for the Samvaad LiveKit Voice Agent.
+
+Loads environment variables from agent/.env using python-dotenv and fails fast
+with clear error messages if required variables are missing.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+
+REQUIRED_ENV_VARS: list[str] = [
+    "LIVEKIT_URL",
+    "LIVEKIT_API_KEY",
+    "LIVEKIT_API_SECRET",
+    "BACKEND_BASE_URL",
+    "AGENT_API_KEY",
+    "SARVAM_API_KEY",
+    "GEMINI_API_KEY",
+]
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Strongly-typed application settings."""
+
+    # LiveKit Cloud
+    LIVEKIT_URL: str
+    LIVEKIT_API_KEY: str
+    LIVEKIT_API_SECRET: str
+
+    # Django Backend API
+    BACKEND_BASE_URL: str
+    AGENT_API_KEY: str
+
+    # Sarvam AI (STT & TTS)
+    SARVAM_API_KEY: str
+    SARVAM_STT_LANGUAGE: str = "hi-IN"
+    SARVAM_STT_MODEL: str = "saaras:v4"
+    SARVAM_TTS_LANGUAGE: str = "hi-IN"
+    SARVAM_TTS_MODEL: str = "bulbul:v3"
+    SARVAM_TTS_SPEAKER: str = "shubh"
+
+    # Google Gemini LLM
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-3.8-flash"
+
+    # Optional OpenAI LLM fallback
+    OPENAI_API_KEY: str | None = None
+
+
+_SETTINGS: Settings | None = None
+
+
+def load_config(
+    env_path: Path | str | None = None,
+    override: bool = False,
+    reload: bool = False,
+    load_env: bool = True,
+) -> Settings:
+    """Load settings from .env file and environment variables.
+
+    Fails fast with a ValueError if any required environment variable is missing or empty.
+    """
+    global _SETTINGS
+    if _SETTINGS is not None and not reload:
+        return _SETTINGS
+
+    if load_env:
+        # Determine .env path: explicit path, or agent/.env, or cwd/.env
+        if env_path is not None:
+            target_path = Path(env_path)
+        else:
+            agent_dir = Path(__file__).resolve().parent
+            target_path = agent_dir / ".env"
+
+        if target_path.exists():
+            load_dotenv(dotenv_path=target_path, override=override)
+        else:
+            # Fall back to default search if agent/.env doesn't exist
+            load_dotenv(override=override)
+
+    # Check for backward-compatibility aliases
+    if not os.environ.get("BACKEND_BASE_URL") and os.environ.get("BACKEND_URL"):
+        os.environ["BACKEND_BASE_URL"] = os.environ["BACKEND_URL"]
+
+    if not os.environ.get("GEMINI_API_KEY") and os.environ.get("GOOGLE_API_KEY"):
+        os.environ["GEMINI_API_KEY"] = os.environ["GOOGLE_API_KEY"]
+
+    # Validate required variables
+    missing: list[str] = [
+        var for var in REQUIRED_ENV_VARS if not os.environ.get(var, "").strip()
+    ]
+
+    if missing:
+        missing_str = ", ".join(missing)
+        raise ValueError(
+            f"Missing required environment variable(s): {missing_str}. "
+            f"Please configure them in your agent/.env file (see agent/.env.example)."
+        )
+
+    settings = Settings(
+        LIVEKIT_URL=os.environ["LIVEKIT_URL"].strip(),
+        LIVEKIT_API_KEY=os.environ["LIVEKIT_API_KEY"].strip(),
+        LIVEKIT_API_SECRET=os.environ["LIVEKIT_API_SECRET"].strip(),
+        BACKEND_BASE_URL=os.environ["BACKEND_BASE_URL"].strip(),
+        AGENT_API_KEY=os.environ["AGENT_API_KEY"].strip(),
+        SARVAM_API_KEY=os.environ["SARVAM_API_KEY"].strip(),
+        SARVAM_STT_LANGUAGE=os.environ.get("SARVAM_STT_LANGUAGE", "hi-IN").strip(),
+        SARVAM_STT_MODEL=os.environ.get("SARVAM_STT_MODEL", "saaras:v4").strip(),
+        SARVAM_TTS_LANGUAGE=os.environ.get("SARVAM_TTS_LANGUAGE", "hi-IN").strip(),
+        SARVAM_TTS_MODEL=os.environ.get("SARVAM_TTS_MODEL", "bulbul:v3").strip(),
+        SARVAM_TTS_SPEAKER=os.environ.get("SARVAM_TTS_SPEAKER", "shubh").strip(),
+        GEMINI_API_KEY=os.environ["GEMINI_API_KEY"].strip(),
+        GEMINI_MODEL=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip(),
+        OPENAI_API_KEY=os.environ.get("OPENAI_API_KEY", "").strip() or None,
+    )
+
+    _SETTINGS = settings
+    return settings
+
+
+def get_config() -> Settings:
+    """Return the cached settings instance, loading it if not yet initialized."""
+    return load_config()
+
+
+def __getattr__(name: str) -> Any:
+    """Provide module-level attribute access to settings, failing fast on first access."""
+    cfg = get_config()
+    if hasattr(cfg, name):
+        return getattr(cfg, name)
+    raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
