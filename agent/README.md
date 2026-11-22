@@ -91,3 +91,69 @@ python main.py dev
 ```
 
 > **Important**: Ensure `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` are configured with valid credentials in `agent/.env` before launching dev mode.
+
+---
+
+## Run the Full Flow (End-to-End Real Voice Call)
+
+To test the entire real flow from the browser through LiveKit Cloud to the agent and backend tools, open separate PowerShell terminals:
+
+### Terminal 1: Database & Django Backend Dev Server
+From the project root (`d:\antigravity\projects\samvaad`):
+
+```powershell
+# 1. Start PostgreSQL (port 5433) and Redis (port 6379)
+docker compose up -d
+
+# 2. Enter backend directory and activate venv
+cd backend
+.\.venv\Scripts\Activate.ps1
+
+# 3. Apply database migrations
+python manage.py migrate
+
+# 4. Seed demo doctors, working hours, and clinic knowledge
+python manage.py seed_demo
+
+# 5. Start Django development server
+python manage.py runserver 127.0.0.1:8000
+```
+
+### Terminal 2: LiveKit Voice Agent Worker
+From the project root:
+
+```powershell
+# 1. Enter agent directory and activate venv
+cd agent
+.\.venv\Scripts\Activate.ps1
+
+# 2. Run agent worker in dev mode (connects to LiveKit Cloud and registers automatic dispatch)
+python main.py dev
+```
+
+### Terminal 3: Test Call Web Server
+From the project root:
+
+```powershell
+# 1. Enter tools directory
+cd tools
+
+# 2. Serve test_call.html on port 5173 (matches Django CORS_ALLOWED_ORIGINS)
+python -m http.server 5173
+```
+
+### Browser: Connect & Talk
+1. Open Google Chrome or Microsoft Edge to:
+   ```
+   http://localhost:5173/test_call.html
+   ```
+2. Click **Start Call** and grant microphone permissions when prompted.
+3. The page calls `POST http://127.0.0.1:8000/api/livekit-token/`, joins the created `call-<uuid>` room, and LiveKit Cloud automatically dispatches the worker.
+4. Samvaad greets you warmly in Hindi:
+   > *"नमस्ते! मैं संवाद क्लीनिक की रिसेप्शनिस्ट हूँ। मैं आपकी क्या मदद कर सकती हूँ?"*
+5. Speak in Hindi or Hinglish to test tools:
+   - Ask about clinic timings, fees, or location (*"Clinic ki timings kya hain?"*)
+   - Inquire about doctors and specialties (*"Kaunse doctors available hain?"*)
+   - Check available slots (*"Dr. Sharma ke kal ke slots batayein"*)
+   - Book, cancel, or reschedule an appointment
+6. Click **End Call** when finished. The agent cleanly shuts down and releases the room.
