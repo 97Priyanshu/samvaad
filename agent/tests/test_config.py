@@ -36,7 +36,7 @@ def test_config_loads_successfully_when_all_variables_present():
         assert settings.GEMINI_MAX_OUTPUT_TOKENS == 800
         assert settings.USER_AWAY_TIMEOUT_SECONDS == 10.0
         assert settings.SILENCE_GOODBYE_DELAY_SECONDS == 15.0
-        assert settings.LLM_TIMEOUT_SECONDS == 8.0
+        assert settings.LLM_TIMEOUT_SECONDS == 12.0
 
 
 def test_custom_gemini_thinking_level_and_max_output_tokens():
@@ -104,6 +104,21 @@ def test_invalid_silence_and_llm_timeouts_raise_error():
                 with pytest.raises(ValueError) as exc_info:
                     load_config(reload=True, load_env=False)
                 assert f"Invalid {var_name}" in str(exc_info.value)
+
+
+def test_llm_timeout_below_gemini_minimum_raises_error():
+    """Verify LLM_TIMEOUT_SECONDS below 10.0 raises ValueError mentioning Gemini minimum."""
+    for invalid_val in ["8", "8.0", "9.9", "0", "-5"]:
+        invalid_env = dict(MOCK_VALID_ENV)
+        invalid_env["LLM_TIMEOUT_SECONDS"] = invalid_val
+
+        with patch.dict(os.environ, invalid_env, clear=True):
+            with pytest.raises(ValueError) as exc_info:
+                load_config(reload=True, load_env=False)
+            msg = str(exc_info.value)
+            assert "Invalid LLM_TIMEOUT_SECONDS" in msg
+            assert "10" in msg
+            assert "Gemini" in msg
 
 
 def test_missing_single_required_var_raises_clear_error():

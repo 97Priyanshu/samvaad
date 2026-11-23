@@ -10,7 +10,14 @@ import pytest
 
 from config import get_config
 from livekit.agents import JobContext, JobProcess, ModelSettings, llm, room_io
-from main import SamvaadReceptionist, entrypoint, prewarm, server
+from main import (
+    SamvaadReceptionist,
+    build_session_connect_options,
+    create_agent_session,
+    entrypoint,
+    prewarm,
+    server,
+)
 from prompts import (
     GREETING,
     LLM_ERROR_APOLOGY,
@@ -184,7 +191,7 @@ async def test_entrypoint_registers_client_shutdown_and_passes_to_agent():
 
 
 async def test_entrypoint_configures_session_connect_options_and_away_timeout():
-    """Verify AgentSession is configured with 10s away timeout, 8s LLM timeout, and max_retry=1."""
+    """Verify AgentSession is configured with 10s away timeout, 12s LLM timeout, and max_retry=1."""
     mock_ctx = MagicMock(spec=JobContext)
     mock_ctx.connect = AsyncMock()
     mock_ctx.room = MagicMock()
@@ -216,7 +223,7 @@ async def test_entrypoint_configures_session_connect_options_and_away_timeout():
         conn_options = session_kwargs["conn_options"]
         assert conn_options is not None
         assert conn_options.llm_conn_options.max_retry == 1
-        assert conn_options.llm_conn_options.timeout == 8.0
+        assert conn_options.llm_conn_options.timeout == 12.0
 
 
 async def test_entrypoint_silence_handler_prompts_at_10s_and_says_goodbye_at_25s():
@@ -506,3 +513,26 @@ async def test_entrypoint_custom_silence_and_llm_timeouts():
         conn_options = session_kwargs["conn_options"]
         assert conn_options is not None
         assert conn_options.llm_conn_options.timeout == 15.0
+
+
+def test_build_session_connect_options_defaults_and_custom():
+    """Verify build_session_connect_options honors LLM_TIMEOUT_SECONDS default and custom config."""
+    with patch.dict(os.environ, MOCK_ENV, clear=True):
+        conn_opts = build_session_connect_options()
+        assert conn_opts.llm_conn_options.max_retry == 1
+        assert conn_opts.llm_conn_options.timeout == 12.0
+
+        custom_cfg = replace(get_config(), LLM_TIMEOUT_SECONDS=20.0)
+        custom_opts = build_session_connect_options(custom_cfg)
+        assert custom_opts.llm_conn_options.timeout == 20.0
+
+
+async def test_create_agent_session_wires_timeouts_and_connect_options():
+    """Verify create_agent_session creates AgentSession with correct options."""
+    mock_llm = MagicMock()
+    with patch.dict(os.environ, MOCK_ENV, clear=True):
+        session = create_agent_session(llm=mock_llm)
+        assert session.conn_options.llm_conn_options.timeout == 12.0
+        assert session.conn_options.llm_conn_options.max_retry == 1
+        assert session._opts.user_away_timeout == 10.0
+        await session.aclose()

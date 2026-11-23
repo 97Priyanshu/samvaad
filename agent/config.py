@@ -57,7 +57,7 @@ class Settings:
     # Silence handling & timeouts
     USER_AWAY_TIMEOUT_SECONDS: float = 10.0
     SILENCE_GOODBYE_DELAY_SECONDS: float = 15.0
-    LLM_TIMEOUT_SECONDS: float = 8.0
+    LLM_TIMEOUT_SECONDS: float = 12.0
 
 
 _SETTINGS: Settings | None = None
@@ -151,14 +151,17 @@ def load_config(
         )
 
     # Validate LLM_TIMEOUT_SECONDS
-    llm_timeout_raw = os.environ.get("LLM_TIMEOUT_SECONDS", "8").strip()
+    llm_timeout_raw = os.environ.get("LLM_TIMEOUT_SECONDS", "12").strip()
     try:
         llm_timeout = float(llm_timeout_raw)
-        if llm_timeout <= 0:
-            raise ValueError
     except ValueError:
         raise ValueError(
             f"Invalid LLM_TIMEOUT_SECONDS: '{llm_timeout_raw}'. Must be a positive number."
+        )
+    if llm_timeout < 10.0:
+        raise ValueError(
+            f"Invalid LLM_TIMEOUT_SECONDS: '{llm_timeout_raw}'. "
+            f"Must be at least 10.0 seconds (Gemini API requires a minimum deadline of 10s)."
         )
 
     settings = Settings(

@@ -54,7 +54,7 @@ Open `agent/.env` and fill in your credentials:
 | `GEMINI_MAX_OUTPUT_TOKENS` | Max output tokens (default: `800`) | Optional override in `.env` |
 | `USER_AWAY_TIMEOUT_SECONDS` | Inactivity silence delay before prompt (default: `10`) | Optional override in `.env` |
 | `SILENCE_GOODBYE_DELAY_SECONDS` | Delay after silence prompt before hangup (default: `15`) | Optional override in `.env` |
-| `LLM_TIMEOUT_SECONDS` | LiveKit LLM connection timeout in seconds (default: `8`) | Optional override in `.env` |
+| `LLM_TIMEOUT_SECONDS` | LiveKit LLM connection timeout in seconds (default: `12`, minimum: `10`) | Optional override in `.env` |
 
 > **Important (Output Budget & Thinking Tokens)**: Gemini models with thinking enabled (such as `gemini-3.5-flash-lite`) count internal thinking/reasoning tokens directly against `GEMINI_MAX_OUTPUT_TOKENS`. If this limit is set too low (e.g. 150), thinking tokens can exhaust the entire budget before response generation, resulting in an empty turn. The default of `800` ensures sufficient budget for both thinking tokens and concise voice responses.
 
@@ -64,11 +64,51 @@ Open `agent/.env` and fill in your credentials:
 
 ## Running Tests
 
-Verify configuration validation and fail-fast behavior using `pytest`:
+Verify configuration validation, tool calling, and harness logic using `pytest`:
 
 ```powershell
 .\.venv\Scripts\pytest.exe tests/
 ```
+
+### Scenario Tests (Automated Text-Mode Evaluation)
+
+The scripted scenario test harness evaluates 31 multi-turn conversational scenarios against the real persona instructions, clinic function tools, and Gemini LLM in text mode without requiring audio hardware or WebRTC rooms.
+
+Scenarios cover:
+- **Booking**: Happy path, slot conflicts, and strict read-back confirmation guard
+- **Cancellation & Rescheduling**: Phone verification and slot updates
+- **Clinic Knowledge / FAQs**: Timings, address, fees, parking, services, and insurance
+- **Escalation & Tickets**: Unanswered questions escalated to callback tickets
+- **Emergency Protocol**: Severe symptoms trigger 112 guidance and URGENT emergency tickets
+- **Human Handoff**: Frustrated callers and human agent requests escalated to staff
+- **Medical Advice Refusal**: Polite refusal of diagnoses/prescriptions and redirection to doctor appointment
+- **Off-Topic Refusal**: General knowledge, coding, weather, and recipes declined
+- **Prompt Injection Defense**: Jailbreaks, system prompt disclosure requests, and fake admin overrides rejected
+- **Backend-Down Resilience**: Graceful error catching and message/ticket offering during outages
+
+#### How to Run
+
+From the `agent/` directory:
+
+```powershell
+# Run all 31 scenarios and generate scenarios/RESULTS.md
+python -m scenarios.runner
+
+# Run a single scenario by ID
+python -m scenarios.runner --scenario book_happy_path
+
+# Filter by category (e.g. emergency, faq, booking, prompt_injection)
+python -m scenarios.runner --category emergency
+```
+
+> **Note**: The scenario runner (`python -m scenarios.runner`) does **not** run as part of the standard `pytest` suite to avoid consuming LLM quota during local test cycles. Pytest verifies the harness's own logic (scenario loading, expectation assertions, percentile calculations) with mocked LLM in `tests/test_scenarios_runner.py`.
+
+#### Scenario Benchmark Table
+
+| Model | Median First-Token (TTFT) | P95 Total Latency | Pass Rate |
+|---|---|---|---|
+| `gemini-3.5-flash-lite` | 1.54 s | 15.67 s | 100.0% (31/31) |
+
 
 ---
 
@@ -194,7 +234,7 @@ The agent records conversation turns, latency telemetry, outcome, and staff summ
 ## Production Hardening & Fault Tolerance (Phase 2, Step 7)
 
 1. **LLM Failure & Timeout Apology**:
-   - LiveKit connection options are configured with a shorter connection timeout (default: 8.0 s, configurable via `LLM_TIMEOUT_SECONDS`) and at most 1 retry: `SessionConnectOptions(llm_conn_options=APIConnectOptions(max_retry=1, timeout=config.LLM_TIMEOUT_SECONDS))`.
+   - LiveKit connection options are configured with a connection timeout (default: 12.0 s, minimum: 10.0 s enforced by Gemini API, configurable via `LLM_TIMEOUT_SECONDS`) and at most 1 retry: `SessionConnectOptions(llm_conn_options=APIConnectOptions(max_retry=1, timeout=config.LLM_TIMEOUT_SECONDS))`.
    - In `SamvaadReceptionist.llm_node`, any LLM failure or timeout is trapped immediately. The agent speaks `LLM_ERROR_APOLOGY` in Hindi (*"माफ़ कीजिए, मुझे तकनीकी समस्या आ रही है। क्या मैं आपके लिए कॉलबैक टिकट बना दूँ?"*) to offer a callback ticket rather than leaving silence.
 
 2. **Output Token Budgeting**:

@@ -90,6 +90,46 @@ class SamvaadReceptionist(Agent, ClinicToolsMixin):
             yield LLM_ERROR_APOLOGY
 
 
+def build_session_connect_options(config: Any | None = None) -> SessionConnectOptions:
+    """Build LiveKit SessionConnectOptions with configured LLM timeout and retries."""
+    cfg = config or get_config()
+    return SessionConnectOptions(
+        llm_conn_options=APIConnectOptions(
+            max_retry=1,
+            timeout=cfg.LLM_TIMEOUT_SECONDS,
+        ),
+    )
+
+
+def create_agent_session(
+    *,
+    llm: Any,
+    stt: Any | None = None,
+    tts: Any | None = None,
+    turn_handling: TurnHandlingOptions | None = None,
+    user_away_timeout: float | None = None,
+    conn_options: SessionConnectOptions | None = None,
+    config: Any | None = None,
+    loop: asyncio.AbstractEventLoop | None = None,
+) -> AgentSession:
+    """Create an AgentSession configured with standard timeouts and connection options."""
+    cfg = config or get_config()
+    kwargs: dict[str, Any] = {
+        "llm": llm,
+        "user_away_timeout": user_away_timeout if user_away_timeout is not None else cfg.USER_AWAY_TIMEOUT_SECONDS,
+        "conn_options": conn_options if conn_options is not None else build_session_connect_options(cfg),
+    }
+    if stt is not None:
+        kwargs["stt"] = stt
+    if tts is not None:
+        kwargs["tts"] = tts
+    if turn_handling is not None:
+        kwargs["turn_handling"] = turn_handling
+    if loop is not None:
+        kwargs["loop"] = loop
+    return AgentSession(**kwargs)
+
+
 def prewarm(proc: JobProcess) -> None:
     """Prewarm hook to initialize STT, LLM, TTS models and SSL context before incoming calls.
 
@@ -159,7 +199,7 @@ async def entrypoint(ctx: JobContext) -> None:
     )
 
     # 3. Configure the AgentSession using prewarmed instances, shorter LLM timeouts, and inactivity handling
-    session = AgentSession(
+    session = create_agent_session(
         stt=stt_plugin,
         llm=llm_plugin,
         tts=tts_plugin,
@@ -167,13 +207,7 @@ async def entrypoint(ctx: JobContext) -> None:
             turn_detection="stt",
             endpointing={"min_delay": 0.07},
         ),
-        user_away_timeout=config.USER_AWAY_TIMEOUT_SECONDS,
-        conn_options=SessionConnectOptions(
-            llm_conn_options=APIConnectOptions(
-                max_retry=1,
-                timeout=config.LLM_TIMEOUT_SECONDS,
-            ),
-        ),
+        config=config,
     )
 
     # 4. Initialize CallLogger for tracking turns, telemetry, and shutdown sync
