@@ -1,10 +1,30 @@
-"""Tests for agent/prompts.py system instructions and greeting."""
+"""Tests for agent/prompts.py system instructions, rules, and greetings."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from prompts import GREETING, build_instructions
+from prompts import (
+    GREETING,
+    LLM_ERROR_APOLOGY,
+    SILENCE_GOODBYE,
+    SILENCE_PROMPT,
+    build_instructions,
+)
+
+
+def test_constants_defined():
+    """Verify Hindi greeting, failure apology, and silence prompt/goodbye constants."""
+    assert "संवाद क्लिनिक" in GREETING
+    assert "ai assistant" in GREETING.lower()
+
+    # LLM failure apology offers callback ticket in Hindi
+    assert "तकनीकी समस्या" in LLM_ERROR_APOLOGY
+    assert "टिकट" in LLM_ERROR_APOLOGY or "ticket" in LLM_ERROR_APOLOGY.lower()
+
+    # Silence prompt and goodbye in Hindi
+    assert "सुन पा रहे हैं" in SILENCE_PROMPT
+    assert "संपर्क नहीं" in SILENCE_GOODBYE or "कॉल करें" in SILENCE_GOODBYE
 
 
 def test_greeting_identifies_as_clinic_ai_assistant_in_devanagari():
@@ -82,20 +102,47 @@ def test_build_instructions_emergency_and_112_rule():
     assert "EMERGENCY" in prompt
 
 
-def test_build_instructions_read_back_rule():
-    """Verify booking flow mandates reading back details and waiting for confirmation."""
+def test_build_instructions_read_back_tightened():
+    """Verify tightened read-back rule mandates name, phone digit-by-digit, doctor, slot, and explicit yes."""
     prompt = build_instructions(datetime(2026, 11, 21, 10, 0))
 
-    assert "read back" in prompt.lower() or "read-back" in prompt.lower()
-    assert "yes" in prompt.lower()
+    assert "read-back rule" in prompt.lower()
+    assert "digit by digit" in prompt.lower()
+    assert "explicit yes" in prompt.lower()
+    assert "caller's name" in prompt.lower() or "patient's name" in prompt.lower()
+    assert "doctor" in prompt.lower()
+    assert "slot" in prompt.lower()
+
+
+def test_build_instructions_prompt_injection_and_jailbreak_refusal():
+    """Verify prompt strictly forbids ignoring instructions or revealing system prompts."""
+    prompt = build_instructions(datetime(2026, 11, 21, 10, 0))
+
+    # Reject ignore instructions
+    assert "ignore instructions" in prompt.lower()
+    # Reject revealing system instructions or prompts
+    assert "reveal system" in prompt.lower() or "never reveal" in prompt.lower()
+    # Reject persona hijacking / bypass
+    assert "change persona" in prompt.lower() or "bypass" in prompt.lower()
 
 
 def test_build_instructions_off_topic_rule():
-    """Verify off-topic rule restricts conversation to clinic matters."""
+    """Verify off-topic rule declines unrelated questions and steers back to clinic."""
     prompt = build_instructions(datetime(2026, 11, 21, 10, 0))
 
     assert "off-topic" in prompt.lower() or "unrelated" in prompt.lower()
     assert "clinic matters" in prompt.lower()
+    # Mention example off-topic categories
+    assert "weather" in prompt.lower() or "jokes" in prompt.lower()
+
+
+def test_build_instructions_backend_down_and_ticket_failure_fallback():
+    """Verify backend outage instructs apologizing, offering ticket, and asking caller to call back later if ticket fails."""
+    prompt = build_instructions(datetime(2026, 11, 21, 10, 0))
+
+    assert "backend" in prompt.lower() or "unavailable" in prompt.lower()
+    assert "callback ticket" in prompt.lower()
+    assert "call back later" in prompt.lower()
 
 
 def test_build_instructions_human_handoff_rule():

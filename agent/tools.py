@@ -106,6 +106,26 @@ def _extract_room_name(context: RunContext | None = None, fallback_agent: Any = 
     return None
 
 
+def _extract_call_logger(context: RunContext | None = None, fallback_agent: Any = None) -> Any:
+    """Safely extract the CallLogger instance from agent instance or RunContext."""
+    if fallback_agent is not None:
+        val = getattr(fallback_agent, "call_logger", None)
+        if val is not None:
+            return val
+
+    if context is not None:
+        try:
+            session = getattr(context, "session", None)
+            if session is not None:
+                val = getattr(session, "call_logger", None)
+                if val is not None:
+                    return val
+        except Exception:
+            pass
+
+    return None
+
+
 class ClinicToolsMixin:
     """Mixin class providing the 8 voice receptionist function tools for an Agent subclass.
 
@@ -113,6 +133,7 @@ class ClinicToolsMixin:
     """
 
     client: ClinicClient
+    call_logger: Any | None = None
 
     # ------------------------------------------------------------------------
     # 1. Doctor Directory
@@ -130,10 +151,13 @@ class ClinicToolsMixin:
         """
         start_time = time.perf_counter()
         tool_name = "get_doctors"
+        cl = _extract_call_logger(context, fallback_agent=self)
         try:
             doctors = await self.client.get_doctors()
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.info("Tool %s succeeded in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result("get_doctors", success=True)
             if not doctors:
                 return "No active doctors are currently registered at the clinic."
             lines = [f"- Dr. {d.name} ({d.specialty}, Doctor ID: {d.id})" for d in doctors]
@@ -141,6 +165,8 @@ class ClinicToolsMixin:
         except BackendUnavailable as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_doctors", success=False)
             return (
                 "The clinic system is temporarily unavailable. I apologize for the inconvenience. "
                 "Would you like me to create a callback ticket so our staff can assist you?"
@@ -148,6 +174,8 @@ class ClinicToolsMixin:
         except Exception as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_doctors", success=False)
             return (
                 "An unexpected error occurred while retrieving doctors. I apologize for the inconvenience. "
                 "Would you like me to create a callback ticket so our staff can assist you?"
@@ -174,10 +202,13 @@ class ClinicToolsMixin:
         """
         start_time = time.perf_counter()
         tool_name = "get_available_slots"
+        cl = _extract_call_logger(context, fallback_agent=self)
         try:
             slots = await self.client.get_available_slots(doctor_id=doctor_id, date=date)
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.info("Tool %s succeeded in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result("get_available_slots", success=True)
             if not slots:
                 return (
                     f"No available slots for Doctor ID {doctor_id} on {date}. "
@@ -197,14 +228,20 @@ class ClinicToolsMixin:
         except NotFound as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_available_slots", success=False)
             return f"Doctor with ID {doctor_id} was not found. Please verify the doctor ID."
         except ValidationFailed as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_available_slots", success=False)
             return f"Invalid request: {exc.message}"
         except BackendUnavailable as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_available_slots", success=False)
             return (
                 "The clinic system is temporarily unavailable. I apologize for the inconvenience. "
                 "Would you like me to create a callback ticket so our staff can assist you?"
@@ -212,6 +249,8 @@ class ClinicToolsMixin:
         except Exception as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_available_slots", success=False)
             return (
                 "An unexpected error occurred while fetching slots. I apologize for the inconvenience. "
                 "Would you like me to create a callback ticket?"
@@ -247,10 +286,13 @@ class ClinicToolsMixin:
         """
         start_time_perf = time.perf_counter()
         tool_name = "book_appointment"
+        cl = _extract_call_logger(context, fallback_agent=self)
 
         if not confirmed:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.info("Tool %s awaiting caller confirmation in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result("book_appointment", success=False, phone=patient_phone)
             return (
                 "Appointment not booked. Please read back the details (Patient: "
                 f"{patient_name}, Doctor ID: {doctor_id}, Time: {start_time}) to the caller "
@@ -268,6 +310,8 @@ class ClinicToolsMixin:
             )
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.info("Tool %s succeeded in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result("book_appointment", success=True, phone=patient_phone)
 
             dt_str = format_appointment_datetime(appt.start_time)
             return (
@@ -277,6 +321,8 @@ class ClinicToolsMixin:
         except SlotUnavailable as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("book_appointment", success=False, phone=patient_phone)
             return (
                 "That slot is no longer available. Please offer the caller other available slots "
                 "by checking get_available_slots."
@@ -284,18 +330,26 @@ class ClinicToolsMixin:
         except NotFound as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("book_appointment", success=False, phone=patient_phone)
             return f"Doctor with ID {doctor_id} was not found. Please verify the doctor ID."
         except ValidationFailed as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("book_appointment", success=False, phone=patient_phone)
             return f"Booking failed due to validation error: {exc.message}"
         except PermissionDenied as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("book_appointment", success=False, phone=patient_phone)
             return "Permission denied while booking appointment."
         except BackendUnavailable as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("book_appointment", success=False, phone=patient_phone)
             return (
                 "The clinic system is temporarily unavailable. I apologize for the inconvenience. "
                 "Would you like me to create a callback ticket so our staff can assist you with booking?"
@@ -303,6 +357,8 @@ class ClinicToolsMixin:
         except Exception as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("book_appointment", success=False, phone=patient_phone)
             return (
                 "An unexpected error occurred while booking. I apologize for the inconvenience. "
                 "Would you like me to create a callback ticket for staff assistance?"
@@ -327,10 +383,13 @@ class ClinicToolsMixin:
         """
         start_time = time.perf_counter()
         tool_name = "get_upcoming_appointments"
+        cl = _extract_call_logger(context, fallback_agent=self)
         try:
             appts = await self.client.get_upcoming_appointments(phone=phone)
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.info("Tool %s succeeded in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result("get_upcoming_appointments", success=True, phone=phone)
             if not appts:
                 return "No upcoming appointments found for this phone number."
 
@@ -346,18 +405,26 @@ class ClinicToolsMixin:
         except ValidationFailed as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_upcoming_appointments", success=False, phone=phone)
             return f"Invalid phone number: {exc.message}"
         except NotFound as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_upcoming_appointments", success=False, phone=phone)
             return "No appointments found."
         except PermissionDenied as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_upcoming_appointments", success=False, phone=phone)
             return "Permission denied while looking up appointments."
         except BackendUnavailable as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_upcoming_appointments", success=False, phone=phone)
             return (
                 "The clinic system is temporarily unavailable. I apologize for the inconvenience. "
                 "Would you like me to create a callback ticket so our staff can assist you?"
@@ -365,6 +432,8 @@ class ClinicToolsMixin:
         except Exception as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_upcoming_appointments", success=False, phone=phone)
             return (
                 "An unexpected error occurred while looking up appointments. "
                 "Would you like me to create a callback ticket?"
@@ -396,10 +465,13 @@ class ClinicToolsMixin:
         """
         start_time_perf = time.perf_counter()
         tool_name = "cancel_appointment"
+        cl = _extract_call_logger(context, fallback_agent=self)
 
         if not confirmed:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.info("Tool %s awaiting caller confirmation in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result("cancel_appointment", success=False, phone=caller_phone)
             return (
                 f"Appointment {appointment_id} not cancelled. Please read back the details of "
                 f"appointment {appointment_id} to the caller and ask for explicit confirmation "
@@ -413,14 +485,20 @@ class ClinicToolsMixin:
             )
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.info("Tool %s succeeded in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result("cancel_appointment", success=True, phone=caller_phone)
             return f"Appointment {appointment_id} has been successfully cancelled."
         except NotFound as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("cancel_appointment", success=False, phone=caller_phone)
             return f"Appointment with ID {appointment_id} was not found."
         except PermissionDenied as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("cancel_appointment", success=False, phone=caller_phone)
             return (
                 "Cancellation failed: The caller phone number did not match the phone number "
                 "registered for this appointment."
@@ -428,10 +506,14 @@ class ClinicToolsMixin:
         except ValidationFailed as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("cancel_appointment", success=False, phone=caller_phone)
             return f"Cancellation failed: {exc.message}"
         except BackendUnavailable as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("cancel_appointment", success=False, phone=caller_phone)
             return (
                 "The clinic system is temporarily unavailable. I apologize for the inconvenience. "
                 "Would you like me to create a callback ticket so our staff can cancel this for you?"
@@ -439,6 +521,8 @@ class ClinicToolsMixin:
         except Exception as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("cancel_appointment", success=False, phone=caller_phone)
             return (
                 "An unexpected error occurred while cancelling the appointment. "
                 "Would you like me to create a callback ticket?"
@@ -474,10 +558,13 @@ class ClinicToolsMixin:
         """
         start_time_perf = time.perf_counter()
         tool_name = "reschedule_appointment"
+        cl = _extract_call_logger(context, fallback_agent=self)
 
         if not confirmed:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.info("Tool %s awaiting caller confirmation in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result("reschedule_appointment", success=False, phone=caller_phone)
             return (
                 f"Appointment {appointment_id} not rescheduled. Please read back the new details "
                 f"(New Time: {new_start_time}) to the caller and ask for explicit confirmation "
@@ -493,6 +580,8 @@ class ClinicToolsMixin:
             )
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.info("Tool %s succeeded in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result("reschedule_appointment", success=True, phone=caller_phone)
 
             dt_str = format_appointment_datetime(appt.start_time)
             return (
@@ -502,6 +591,8 @@ class ClinicToolsMixin:
         except SlotUnavailable as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("reschedule_appointment", success=False, phone=caller_phone)
             return (
                 "The requested new slot is already booked and no longer available. "
                 "Please offer the caller other available slots."
@@ -509,6 +600,8 @@ class ClinicToolsMixin:
         except PermissionDenied as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("reschedule_appointment", success=False, phone=caller_phone)
             return (
                 "Rescheduling failed: The caller phone number did not match the phone number "
                 "on the appointment."
@@ -516,14 +609,20 @@ class ClinicToolsMixin:
         except NotFound as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("reschedule_appointment", success=False, phone=caller_phone)
             return f"Appointment with ID {appointment_id} was not found."
         except ValidationFailed as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("reschedule_appointment", success=False, phone=caller_phone)
             return f"Rescheduling failed: {exc.message}"
         except BackendUnavailable as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("reschedule_appointment", success=False, phone=caller_phone)
             return (
                 "The clinic system is temporarily unavailable. I apologize for the inconvenience. "
                 "Would you like me to create a callback ticket so our staff can assist you with rescheduling?"
@@ -531,6 +630,8 @@ class ClinicToolsMixin:
         except Exception as exc:
             duration_ms = (time.perf_counter() - start_time_perf) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("reschedule_appointment", success=False, phone=caller_phone)
             return (
                 "An unexpected error occurred while rescheduling the appointment. "
                 "Would you like me to create a callback ticket?"
@@ -557,11 +658,14 @@ class ClinicToolsMixin:
         """
         start_time = time.perf_counter()
         tool_name = "get_clinic_info"
+        cl = _extract_call_logger(context, fallback_agent=self)
         clean_topic = topic.strip() if topic else None
         try:
             info = await self.client.get_clinic_info(topic=clean_topic)
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.info("Tool %s succeeded in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result("get_clinic_info", success=True)
             if isinstance(info, list):
                 if not info:
                     return "No clinic information is currently available."
@@ -572,6 +676,8 @@ class ClinicToolsMixin:
         except NotFound as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_clinic_info", success=False)
             return (
                 f"Information on '{topic}' was not found. You can ask about address, timings, "
                 "fees, services, parking, emergency, payment methods, pharmacy, or insurance."
@@ -579,10 +685,14 @@ class ClinicToolsMixin:
         except ValidationFailed as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_clinic_info", success=False)
             return f"Could not retrieve clinic information: {exc.message}"
         except BackendUnavailable as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_clinic_info", success=False)
             return (
                 "The clinic information service is temporarily unavailable. I apologize for the inconvenience. "
                 "Would you like me to create a callback ticket so our staff can assist you?"
@@ -590,6 +700,8 @@ class ClinicToolsMixin:
         except Exception as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result("get_clinic_info", success=False)
             return (
                 "An unexpected error occurred while retrieving clinic information. "
                 "Would you like me to create a callback ticket?"
@@ -623,6 +735,7 @@ class ClinicToolsMixin:
         """
         start_time = time.perf_counter()
         tool_name = "create_ticket"
+        cl = _extract_call_logger(context, fallback_agent=self)
         try:
             room_name = _extract_room_name(context, fallback_agent=self)
             ticket = await self.client.create_ticket(
@@ -635,16 +748,40 @@ class ClinicToolsMixin:
             )
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.info("Tool %s succeeded in %.1f ms", tool_name, duration_ms)
+            if cl is not None:
+                cl.record_tool_result(
+                    "create_ticket",
+                    success=True,
+                    phone=caller_phone,
+                    category=category,
+                    priority=priority,
+                )
             return (
                 f"Support ticket #{ticket.id} created successfully. Our clinic staff will follow up shortly."
             )
         except ValidationFailed as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result(
+                    "create_ticket",
+                    success=False,
+                    phone=caller_phone,
+                    category=category,
+                    priority=priority,
+                )
             return f"Failed to create ticket: {exc.message}"
         except BackendUnavailable as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result(
+                    "create_ticket",
+                    success=False,
+                    phone=caller_phone,
+                    category=category,
+                    priority=priority,
+                )
             return (
                 "The ticket system is temporarily unavailable. I apologize for the inconvenience. "
                 "Please call back or reach out to clinic staff directly."
@@ -652,6 +789,14 @@ class ClinicToolsMixin:
         except Exception as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.warning("Tool %s failed in %.1f ms: %s", tool_name, duration_ms, type(exc).__name__)
+            if cl is not None:
+                cl.record_tool_result(
+                    "create_ticket",
+                    success=False,
+                    phone=caller_phone,
+                    category=category,
+                    priority=priority,
+                )
             return (
                 "An unexpected error occurred while creating a ticket. "
                 "Please call back or reach out to clinic staff directly."
@@ -661,8 +806,23 @@ class ClinicToolsMixin:
 class ClinicTools(ClinicToolsMixin):
     """Standalone container for clinic tools with an attached or lazily initialized ClinicClient."""
 
-    def __init__(self, client: ClinicClient | None = None) -> None:
+    def __init__(
+        self,
+        client: ClinicClient | None = None,
+        call_logger: Any | None = None,
+    ) -> None:
         self._client = client
+        self.call_logger = call_logger
+
+    @property
+    def client(self) -> ClinicClient:
+        if self._client is None:
+            self._client = ClinicClient()
+        return self._client
+
+    @client.setter
+    def client(self, value: ClinicClient) -> None:
+        self._client = value
 
     @property
     def client(self) -> ClinicClient:

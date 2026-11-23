@@ -49,10 +49,15 @@ class Settings:
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_THINKING_LEVEL: str = "low"
-    GEMINI_MAX_OUTPUT_TOKENS: int = 150
+    GEMINI_MAX_OUTPUT_TOKENS: int = 800
 
     # Optional OpenAI LLM fallback
     OPENAI_API_KEY: str | None = None
+
+    # Silence handling & timeouts
+    USER_AWAY_TIMEOUT_SECONDS: float = 10.0
+    SILENCE_GOODBYE_DELAY_SECONDS: float = 15.0
+    LLM_TIMEOUT_SECONDS: float = 8.0
 
 
 _SETTINGS: Settings | None = None
@@ -113,7 +118,7 @@ def load_config(
         )
 
     # Validate GEMINI_MAX_OUTPUT_TOKENS
-    max_tokens_raw = os.environ.get("GEMINI_MAX_OUTPUT_TOKENS", "150").strip()
+    max_tokens_raw = os.environ.get("GEMINI_MAX_OUTPUT_TOKENS", "800").strip()
     try:
         gemini_max_output_tokens = int(max_tokens_raw)
         if gemini_max_output_tokens <= 0:
@@ -121,6 +126,39 @@ def load_config(
     except ValueError:
         raise ValueError(
             f"Invalid GEMINI_MAX_OUTPUT_TOKENS: '{max_tokens_raw}'. Must be a positive integer."
+        )
+
+    # Validate USER_AWAY_TIMEOUT_SECONDS
+    user_away_raw = os.environ.get("USER_AWAY_TIMEOUT_SECONDS", "10").strip()
+    try:
+        user_away_timeout = float(user_away_raw)
+        if user_away_timeout <= 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            f"Invalid USER_AWAY_TIMEOUT_SECONDS: '{user_away_raw}'. Must be a positive number."
+        )
+
+    # Validate SILENCE_GOODBYE_DELAY_SECONDS
+    silence_goodbye_raw = os.environ.get("SILENCE_GOODBYE_DELAY_SECONDS", "15").strip()
+    try:
+        silence_goodbye_delay = float(silence_goodbye_raw)
+        if silence_goodbye_delay <= 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            f"Invalid SILENCE_GOODBYE_DELAY_SECONDS: '{silence_goodbye_raw}'. Must be a positive number."
+        )
+
+    # Validate LLM_TIMEOUT_SECONDS
+    llm_timeout_raw = os.environ.get("LLM_TIMEOUT_SECONDS", "8").strip()
+    try:
+        llm_timeout = float(llm_timeout_raw)
+        if llm_timeout <= 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            f"Invalid LLM_TIMEOUT_SECONDS: '{llm_timeout_raw}'. Must be a positive number."
         )
 
     settings = Settings(
@@ -140,6 +178,9 @@ def load_config(
         GEMINI_THINKING_LEVEL=gemini_thinking_level,
         GEMINI_MAX_OUTPUT_TOKENS=gemini_max_output_tokens,
         OPENAI_API_KEY=os.environ.get("OPENAI_API_KEY", "").strip() or None,
+        USER_AWAY_TIMEOUT_SECONDS=user_away_timeout,
+        SILENCE_GOODBYE_DELAY_SECONDS=silence_goodbye_delay,
+        LLM_TIMEOUT_SECONDS=llm_timeout,
     )
 
     _SETTINGS = settings

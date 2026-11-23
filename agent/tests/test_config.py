@@ -33,7 +33,10 @@ def test_config_loads_successfully_when_all_variables_present():
         assert settings.SARVAM_TTS_SPEAKER == "shubh"
         assert settings.GEMINI_MODEL == "gemini-3.5-flash-lite"
         assert settings.GEMINI_THINKING_LEVEL == "low"
-        assert settings.GEMINI_MAX_OUTPUT_TOKENS == 150
+        assert settings.GEMINI_MAX_OUTPUT_TOKENS == 800
+        assert settings.USER_AWAY_TIMEOUT_SECONDS == 10.0
+        assert settings.SILENCE_GOODBYE_DELAY_SECONDS == 15.0
+        assert settings.LLM_TIMEOUT_SECONDS == 8.0
 
 
 def test_custom_gemini_thinking_level_and_max_output_tokens():
@@ -70,6 +73,37 @@ def test_invalid_gemini_max_output_tokens_raises_error():
             with pytest.raises(ValueError) as exc_info:
                 load_config(reload=True, load_env=False)
             assert "Invalid GEMINI_MAX_OUTPUT_TOKENS" in str(exc_info.value)
+
+
+def test_custom_silence_and_llm_timeouts():
+    """Verify custom silence-handling and LLM timeout settings are properly parsed."""
+    custom_env = dict(MOCK_VALID_ENV)
+    custom_env["USER_AWAY_TIMEOUT_SECONDS"] = "120"
+    custom_env["SILENCE_GOODBYE_DELAY_SECONDS"] = "300"
+    custom_env["LLM_TIMEOUT_SECONDS"] = "12.5"
+
+    with patch.dict(os.environ, custom_env, clear=True):
+        settings = load_config(reload=True, load_env=False)
+        assert settings.USER_AWAY_TIMEOUT_SECONDS == 120.0
+        assert settings.SILENCE_GOODBYE_DELAY_SECONDS == 300.0
+        assert settings.LLM_TIMEOUT_SECONDS == 12.5
+
+
+def test_invalid_silence_and_llm_timeouts_raise_error():
+    """Verify non-numeric or non-positive timeouts raise ValueError."""
+    for var_name in [
+        "USER_AWAY_TIMEOUT_SECONDS",
+        "SILENCE_GOODBYE_DELAY_SECONDS",
+        "LLM_TIMEOUT_SECONDS",
+    ]:
+        for invalid_val in ["abc", "-5", "0"]:
+            invalid_env = dict(MOCK_VALID_ENV)
+            invalid_env[var_name] = invalid_val
+
+            with patch.dict(os.environ, invalid_env, clear=True):
+                with pytest.raises(ValueError) as exc_info:
+                    load_config(reload=True, load_env=False)
+                assert f"Invalid {var_name}" in str(exc_info.value)
 
 
 def test_missing_single_required_var_raises_clear_error():

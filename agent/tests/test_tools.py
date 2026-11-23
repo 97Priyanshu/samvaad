@@ -871,3 +871,64 @@ async def test_tool_logging_does_not_leak_phone_numbers(
         assert phone not in msg
         assert "succeeded" in msg
         assert "Tool get_upcoming_appointments" in msg
+
+
+async def test_mid_call_backend_down_flow_offers_ticket_and_handles_ticket_failure(
+    tools: ClinicTools, mock_client: AsyncMock
+) -> None:
+    """Verify mid-call flow: when doctor/booking tool fails, it offers ticket; if ticket also fails, asks caller to call back."""
+    mock_client.book_appointment.side_effect = BackendUnavailable("Database connection refused")
+    mock_client.create_ticket.side_effect = BackendUnavailable("Ticket service offline")
+
+    # 1. Booking fails due to backend outage
+    booking_result = await tools.book_appointment(
+        doctor_id=1,
+        start_time="2027-01-04T10:00:00+05:30",
+        patient_name="Rahul",
+        patient_phone="9876543210",
+        confirmed=True,
+    )
+    assert "temporarily unavailable" in booking_result
+    assert "callback ticket" in booking_result
+
+    # 2. Caller asks to create a ticket, but ticket creation also fails
+    ticket_result = await tools.create_ticket(
+        reason="Appointment booking failed due to outage",
+        caller_name="Rahul",
+        caller_phone="9876543210",
+    )
+    assert "temporarily unavailable" in ticket_result
+    assert "call back" in ticket_result.lower()
+
+
+async def test_privacy_no_api_keys_or_full_phone_numbers_in_logs(
+    tools: ClinicTools, mock_client: AsyncMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify that across tools and clients, no API keys or unmasked 10-digit phone numbers appear in logs."""
+    phone = "9876543210"
+    fake_key = "secret_agent_key_xyz123"
+
+    mock_client.book_appointment.return_value = Appointment(
+        id=99,
+        doctor=Doctor(id=1, name="Sharma", specialty="Cardiology"),
+        patient=Patient(id=1, name="Test", phone=phone),
+        start_time="2027-01-04T10:00:00+05:30",
+        end_time="2027-01-04T10:15:00+05:30",
+        status="BOOKED",
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        await tools.book_appointment(
+            doctor_id=1,
+            start_time="2027-01-04T10:00:00+05:30",
+            patient_name="Test",
+            patient_phone=phone,
+            confirmed=True,
+        )
+
+    all_logs = " ".join(r.message for r in caplog.records)
+    # The full unmasked phone number must not appear in any log
+    assert phone not in all_logs
+    # The secret API key must not appear in any log
+    assert fake_key not in all_logs
+

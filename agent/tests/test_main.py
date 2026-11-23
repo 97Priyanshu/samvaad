@@ -1,13 +1,22 @@
-"""Tests for agent/main.py prewarm hook and session configuration."""
+"""Tests for agent/main.py prewarm hook, session configuration, and resilience."""
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
-from livekit.agents import JobContext, JobProcess
+from config import get_config
+from livekit.agents import JobContext, JobProcess, ModelSettings, llm, room_io
 from main import SamvaadReceptionist, entrypoint, prewarm, server
+from prompts import (
+    GREETING,
+    LLM_ERROR_APOLOGY,
+    SILENCE_GOODBYE,
+    SILENCE_PROMPT,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -21,12 +30,12 @@ MOCK_ENV = {
     "GEMINI_API_KEY": "test_gemini_key",
     "GEMINI_MODEL": "gemini-3.5-flash-lite",
     "GEMINI_THINKING_LEVEL": "low",
-    "GEMINI_MAX_OUTPUT_TOKENS": "150",
+    "GEMINI_MAX_OUTPUT_TOKENS": "800",
 }
 
 
-def test_prewarm_hook_initializes_plugins_into_proc_userdata():
-    """Verify that prewarm constructs STT, LLM, and TTS with low thinking and max output tokens."""
+def test_prewarm_hook_initializes_plugins_and_ssl_context():
+    """Verify prewarm constructs STT, LLM (800 max tokens), TTS, and prewarms SSL context."""
     proc = MagicMock(spec=JobProcess)
     proc.userdata = {}
 
@@ -36,10 +45,11 @@ def test_prewarm_hook_initializes_plugins_into_proc_userdata():
         assert "stt" in proc.userdata
         assert "llm" in proc.userdata
         assert "tts" in proc.userdata
+        assert "ssl_context" in proc.userdata
 
         llm_instance = proc.userdata["llm"]
         assert llm_instance.model == "gemini-3.5-flash-lite"
-        assert llm_instance._opts.max_output_tokens == 150
+        assert llm_instance._opts.max_output_tokens == 800
         assert llm_instance._opts.thinking_config == {"thinking_level": "low"}
 
 
@@ -74,6 +84,45 @@ def test_receptionist_has_eight_clinic_tools():
     ]
     for name in expected:
         assert name in tool_names
+
+
+async def test_receptionist_llm_node_catches_failure_and_yields_apology():
+    """Verify that if LLM generation raises or times out, llm_node yields Hindi apology instead of silence."""
+    agent = SamvaadReceptionist()
+    mock_chat_ctx = MagicMock(spec=llm.ChatContext)
+    mock_settings = MagicMock(spec=ModelSettings)
+
+    async def _failing_generator(*args, **kwargs):
+        raise TimeoutError("Gemini connection timed out")
+        yield  # Make it an async generator
+
+    with patch("livekit.agents.Agent.default.llm_node", side_effect=_failing_generator):
+        chunks = []
+        async for chunk in agent.llm_node(mock_chat_ctx, [], mock_settings):
+            chunks.append(chunk)
+
+        assert len(chunks) == 1
+        assert chunks[0] == LLM_ERROR_APOLOGY
+        assert "तकनीकी समस्या" in chunks[0]
+        assert "टिकट" in chunks[0] or "ticket" in chunks[0].lower()
+
+
+async def test_receptionist_llm_node_yields_normal_chunks_on_success():
+    """Verify that llm_node yields normal stream chunks when LLM generation succeeds."""
+    agent = SamvaadReceptionist()
+    mock_chat_ctx = MagicMock(spec=llm.ChatContext)
+    mock_settings = MagicMock(spec=ModelSettings)
+
+    async def _successful_generator(*args, **kwargs):
+        yield "नमस्ते, "
+        yield "मैं आपकी क्या मदद कर सकता हूँ?"
+
+    with patch("livekit.agents.Agent.default.llm_node", side_effect=_successful_generator):
+        chunks = []
+        async for chunk in agent.llm_node(mock_chat_ctx, [], mock_settings):
+            chunks.append(chunk)
+
+        assert chunks == ["नमस्ते, ", "मैं आपकी क्या मदद कर सकता हूँ?"]
 
 
 async def test_entrypoint_registers_client_shutdown_and_passes_to_agent():
@@ -114,13 +163,16 @@ async def test_entrypoint_registers_client_shutdown_and_passes_to_agent():
         # Verified ClinicClient created once
         mock_client_cls.assert_called_once()
 
-        # Verified shutdown callback registered
-        mock_ctx.add_shutdown_callback.assert_called_once_with(mock_client_instance.aclose)
+        # Verified shutdown callbacks registered (cancel timers, call_logger, client.aclose)
+        mock_ctx.add_shutdown_callback.assert_any_call(mock_client_instance.aclose)
+        assert mock_ctx.add_shutdown_callback.call_count >= 2
 
-        # Verified SamvaadReceptionist received the client and room name
-        mock_receptionist_cls.assert_called_once_with(
-            client=mock_client_instance, room_name="call-room-test-123"
-        )
+        # Verified SamvaadReceptionist received the client, room name, and call_logger
+        mock_receptionist_cls.assert_called_once()
+        _, rec_kwargs = mock_receptionist_cls.call_args
+        assert rec_kwargs["client"] == mock_client_instance
+        assert rec_kwargs["room_name"] == "call-room-test-123"
+        assert rec_kwargs["call_logger"] is not None
 
         # Verified session started with agent and room_options
         mock_session_instance.start.assert_awaited_once()
@@ -129,6 +181,160 @@ async def test_entrypoint_registers_client_shutdown_and_passes_to_agent():
         assert kwargs["room"] == mock_ctx.room
         assert kwargs["room_options"].close_on_disconnect is True
         assert kwargs["room_options"].delete_room_on_close is True
+
+
+async def test_entrypoint_configures_session_connect_options_and_away_timeout():
+    """Verify AgentSession is configured with 10s away timeout, 8s LLM timeout, and max_retry=1."""
+    mock_ctx = MagicMock(spec=JobContext)
+    mock_ctx.connect = AsyncMock()
+    mock_ctx.room = MagicMock()
+    mock_ctx.room.name = "call-room-opts-test"
+    mock_ctx.room.on = MagicMock()
+    mock_ctx.shutdown = MagicMock()
+    mock_ctx.add_shutdown_callback = MagicMock()
+    mock_ctx.proc = MagicMock()
+    mock_ctx.proc.userdata = {}
+
+    with (
+        patch.dict(os.environ, MOCK_ENV, clear=True),
+        patch("main.ClinicClient"),
+        patch("main.AgentSession") as mock_session_cls,
+        patch("main.SamvaadReceptionist"),
+    ):
+        mock_session_instance = MagicMock()
+        mock_session_instance.on = MagicMock()
+        mock_session_instance.start = AsyncMock()
+        mock_session_instance.say = AsyncMock()
+        mock_session_cls.return_value = mock_session_instance
+
+        await entrypoint(mock_ctx)
+
+        # Inspect AgentSession kwargs
+        _, session_kwargs = mock_session_cls.call_args
+        assert session_kwargs["user_away_timeout"] == 10.0
+
+        conn_options = session_kwargs["conn_options"]
+        assert conn_options is not None
+        assert conn_options.llm_conn_options.max_retry == 1
+        assert conn_options.llm_conn_options.timeout == 8.0
+
+
+async def test_entrypoint_silence_handler_prompts_at_10s_and_says_goodbye_at_25s():
+    """Verify inactivity handler prompts caller on away (10s) and says goodbye after 25s total silence."""
+    mock_ctx = MagicMock(spec=JobContext)
+    mock_ctx.connect = AsyncMock()
+    mock_ctx.room = MagicMock()
+    mock_ctx.room.name = "call-room-silence-test"
+    mock_ctx.room.on = MagicMock()
+    mock_ctx.shutdown = MagicMock()
+    mock_ctx.add_shutdown_callback = MagicMock()
+    mock_ctx.proc = MagicMock()
+    mock_ctx.proc.userdata = {}
+
+    session_handlers = {}
+
+    def mock_on(event, fn=None):
+        def dec(f):
+            session_handlers[event] = f
+            return f
+        if fn:
+            session_handlers[event] = fn
+            return fn
+        return dec
+
+    with (
+        patch.dict(os.environ, MOCK_ENV, clear=True),
+        patch("main.ClinicClient"),
+        patch("main.AgentSession") as mock_session_cls,
+        patch("main.SamvaadReceptionist"),
+        patch("main.get_config", return_value=replace(get_config(), SILENCE_GOODBYE_DELAY_SECONDS=0.01)),
+    ):
+        mock_session_instance = MagicMock()
+        mock_session_instance.on.side_effect = mock_on
+        mock_session_instance.start = AsyncMock()
+        mock_session_instance.say = AsyncMock()
+        mock_session_cls.return_value = mock_session_instance
+
+        await entrypoint(mock_ctx)
+
+        assert "user_state_changed" in session_handlers
+        away_event = MagicMock()
+        away_event.new_state = "away"
+
+        # Trigger user away event (10s silence)
+        session_handlers["user_state_changed"](away_event)
+
+        # Allow prompt and 0.01s goodbye delay to execute cleanly
+        await asyncio.sleep(0.05)
+
+        # Verified 10s prompt was spoken
+        mock_session_instance.say.assert_any_call(SILENCE_PROMPT, allow_interruptions=True)
+
+        # Verified goodbye was spoken and shutdown called
+        mock_session_instance.say.assert_any_call(SILENCE_GOODBYE, allow_interruptions=False)
+        mock_ctx.shutdown.assert_called_with(reason="silence / user inactivity")
+
+
+async def test_entrypoint_user_activity_cancels_goodbye_timer():
+    """Verify user speaking cancels pending goodbye timer."""
+    mock_ctx = MagicMock(spec=JobContext)
+    mock_ctx.connect = AsyncMock()
+    mock_ctx.room = MagicMock()
+    mock_ctx.room.name = "call-room-activity-test"
+    mock_ctx.room.on = MagicMock()
+    mock_ctx.shutdown = MagicMock()
+    mock_ctx.add_shutdown_callback = MagicMock()
+    mock_ctx.proc = MagicMock()
+    mock_ctx.proc.userdata = {}
+
+    session_handlers = {}
+
+    def mock_on(event, fn=None):
+        def dec(f):
+            session_handlers[event] = f
+            return f
+        if fn:
+            session_handlers[event] = fn
+            return fn
+        return dec
+
+    with (
+        patch.dict(os.environ, MOCK_ENV, clear=True),
+        patch("main.ClinicClient"),
+        patch("main.AgentSession") as mock_session_cls,
+        patch("main.SamvaadReceptionist"),
+        patch("main.get_config", return_value=replace(get_config(), SILENCE_GOODBYE_DELAY_SECONDS=5.0)),
+    ):
+        mock_session_instance = MagicMock()
+        mock_session_instance.on.side_effect = mock_on
+        mock_session_instance.start = AsyncMock()
+        mock_session_instance.say = AsyncMock()
+        mock_session_cls.return_value = mock_session_instance
+
+        await entrypoint(mock_ctx)
+
+        # Trigger away
+        away_event = MagicMock()
+        away_event.new_state = "away"
+        session_handlers["user_state_changed"](away_event)
+        # Yield to let _on_user_away start and create goodbye_timer_task
+        await asyncio.sleep(0.02)
+
+        # Now caller speaks before the timer finishes
+        speaking_event = MagicMock()
+        speaking_event.new_state = "speaking"
+        session_handlers["user_state_changed"](speaking_event)
+        await asyncio.sleep(0.02)
+
+        # Shutdown should NOT have been called for inactivity
+        assert not any(
+            call.kwargs.get("reason") == "silence / user inactivity"
+            for call in mock_ctx.shutdown.call_args_list
+        )
+        assert not any(
+            call.kwargs.get("reason") == "silence / user inactivity"
+            for call in mock_ctx.shutdown.call_args_list
+        )
 
 
 async def test_entrypoint_disconnect_handlers_trigger_shutdown():
@@ -193,8 +399,17 @@ async def test_entrypoint_disconnect_handlers_trigger_shutdown():
         mock_ctx.shutdown.assert_called_with(reason="participant disconnected")
 
 
+def test_room_options_text_input_enabled_by_default():
+    """Verify default RoomOptions enables text_input so agent accepts lk.chat messages."""
+    opts = room_io.RoomOptions(close_on_disconnect=True, delete_room_on_close=True)
+    text_input_opts = opts.get_text_input_options()
+    assert text_input_opts is not None
+    text_output_opts = opts.get_text_output_options()
+    assert text_output_opts is not None
+
+
 async def test_entrypoint_handles_premature_disconnect_during_say():
-    """Verify that a RuntimeError during session.say (e.g. caller already hung up) does not raise."""
+    """Verify that a RuntimeError during session.say does not raise out."""
     mock_ctx = MagicMock(spec=JobContext)
     mock_ctx.connect = AsyncMock()
     mock_ctx.room = MagicMock()
@@ -221,4 +436,73 @@ async def test_entrypoint_handles_premature_disconnect_during_say():
         await entrypoint(mock_ctx)
 
 
+async def test_backend_down_at_call_start_still_greets_without_crash():
+    """Verify that if backend is completely down when call connects, agent still greets cleanly."""
+    mock_ctx = MagicMock(spec=JobContext)
+    mock_ctx.connect = AsyncMock()
+    mock_ctx.room = MagicMock()
+    mock_ctx.room.name = "call-room-backend-down"
+    mock_ctx.room.on = MagicMock()
+    mock_ctx.shutdown = MagicMock()
+    mock_ctx.add_shutdown_callback = MagicMock()
+    mock_ctx.proc = MagicMock()
+    mock_ctx.proc.userdata = {}
 
+    with (
+        patch.dict(os.environ, MOCK_ENV, clear=True),
+        patch("main.AgentSession") as mock_session_cls,
+    ):
+        mock_session_instance = MagicMock()
+        mock_session_instance.on = MagicMock()
+        mock_session_instance.start = AsyncMock()
+        mock_session_instance.say = AsyncMock()
+        mock_session_cls.return_value = mock_session_instance
+
+        # Run entrypoint with real (offline) ClinicClient pointing to unreachable port
+        with patch.dict(os.environ, {"BACKEND_BASE_URL": "http://127.0.0.1:59999"}):
+            await entrypoint(mock_ctx)
+
+        # Greeting must have been spoken
+        mock_session_instance.say.assert_called_with(GREETING, allow_interruptions=True)
+
+
+async def test_entrypoint_custom_silence_and_llm_timeouts():
+    """Verify AgentSession honors custom USER_AWAY_TIMEOUT_SECONDS and LLM_TIMEOUT_SECONDS from config."""
+    mock_ctx = MagicMock(spec=JobContext)
+    mock_ctx.connect = AsyncMock()
+    mock_ctx.room = MagicMock()
+    mock_ctx.room.name = "call-room-custom-timeouts"
+    mock_ctx.room.on = MagicMock()
+    mock_ctx.shutdown = MagicMock()
+    mock_ctx.add_shutdown_callback = MagicMock()
+    mock_ctx.proc = MagicMock()
+    mock_ctx.proc.userdata = {}
+
+    custom_cfg = replace(
+        get_config(),
+        USER_AWAY_TIMEOUT_SECONDS=120.0,
+        SILENCE_GOODBYE_DELAY_SECONDS=300.0,
+        LLM_TIMEOUT_SECONDS=15.0,
+    )
+
+    with (
+        patch.dict(os.environ, MOCK_ENV, clear=True),
+        patch("main.ClinicClient"),
+        patch("main.AgentSession") as mock_session_cls,
+        patch("main.SamvaadReceptionist"),
+        patch("main.get_config", return_value=custom_cfg),
+    ):
+        mock_session_instance = MagicMock()
+        mock_session_instance.on = MagicMock()
+        mock_session_instance.start = AsyncMock()
+        mock_session_instance.say = AsyncMock()
+        mock_session_cls.return_value = mock_session_instance
+
+        await entrypoint(mock_ctx)
+
+        _, session_kwargs = mock_session_cls.call_args
+        assert session_kwargs["user_away_timeout"] == 120.0
+
+        conn_options = session_kwargs["conn_options"]
+        assert conn_options is not None
+        assert conn_options.llm_conn_options.timeout == 15.0

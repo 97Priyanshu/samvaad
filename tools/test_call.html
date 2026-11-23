@@ -42,7 +42,7 @@
 
     .container {
       width: 100%;
-      max-width: 640px;
+      max-width: 680px;
       background: var(--card-bg);
       border: 1px solid var(--border);
       border-radius: 16px;
@@ -81,7 +81,7 @@
       margin-bottom: 6px;
     }
 
-    .config-group input {
+    .config-group input[type="text"] {
       width: 100%;
       background: #0f172a;
       border: 1px solid var(--border);
@@ -93,8 +93,33 @@
       transition: border-color 0.2s;
     }
 
-    .config-group input:focus {
+    .config-group input[type="text"]:focus {
       border-color: #38bdf8;
+    }
+
+    /* Checkbox toggles row */
+    .toggles-row {
+      display: flex;
+      gap: 20px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+
+    .toggle-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    .toggle-item input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: #38bdf8;
+      cursor: pointer;
     }
 
     .status-bar {
@@ -203,6 +228,20 @@
       background: var(--danger-hover);
     }
 
+    .btn-send {
+      width: auto;
+      padding: 10px 20px;
+      font-size: 0.95rem;
+      background: #0369a1;
+      color: white;
+      border-radius: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn-send:hover:not(:disabled) {
+      background: #0284c7;
+    }
+
     .btn:disabled {
       opacity: 0.5;
       cursor: not-allowed;
@@ -215,6 +254,118 @@
       text-align: center;
     }
 
+    /* Transcript panel */
+    .transcript-card {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 20px;
+    }
+
+    .transcript-header {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .transcript-container {
+      height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .transcript-bubble {
+      display: flex;
+      flex-direction: column;
+      max-width: 85%;
+    }
+
+    .transcript-bubble.me {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+
+    .transcript-bubble.agent {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
+
+    .bubble-label {
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      margin-bottom: 2px;
+    }
+
+    .bubble-text {
+      padding: 8px 12px;
+      border-radius: 12px;
+      font-size: 0.9rem;
+      line-height: 1.4;
+    }
+
+    .transcript-bubble.me .bubble-text {
+      background: #1e3a5f;
+      color: #bae6fd;
+      border-bottom-right-radius: 2px;
+    }
+
+    .transcript-bubble.agent .bubble-text {
+      background: #1e2d1e;
+      color: #bbf7d0;
+      border-bottom-left-radius: 2px;
+    }
+
+    .transcript-bubble.agent .bubble-text.interim {
+      opacity: 0.6;
+      font-style: italic;
+    }
+
+    .transcript-empty {
+      color: var(--text-muted);
+      font-size: 0.85rem;
+      font-style: italic;
+      text-align: center;
+      padding: 20px 0;
+    }
+
+    /* Text input row */
+    .text-input-row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+
+    .text-input-row input[type="text"] {
+      flex: 1;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    .text-input-row input[type="text"]:focus {
+      border-color: #38bdf8;
+    }
+
+    .text-input-row input[type="text"]:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    /* Activity log */
     .logs-card {
       background: #0f172a;
       border: 1px solid var(--border);
@@ -243,7 +394,7 @@
     }
 
     .logs-container {
-      height: 140px;
+      height: 120px;
       overflow-y: auto;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 0.8rem;
@@ -282,6 +433,18 @@
       <input type="text" id="backend-url" value="http://127.0.0.1:8000" placeholder="http://127.0.0.1:8000">
     </div>
 
+    <!-- Options toggles -->
+    <div class="toggles-row">
+      <label class="toggle-item" title="Request microphone access and stream audio to the agent">
+        <input type="checkbox" id="use-mic-check">
+        🎤 Use microphone
+      </label>
+      <label class="toggle-item" title="Play agent audio through speakers (agent TTS audio track)">
+        <input type="checkbox" id="play-audio-check">
+        🔊 Play agent audio
+      </label>
+    </div>
+
     <div class="status-bar">
       <span class="status-label">Connection Status</span>
       <div id="status-badge" class="badge disconnected">
@@ -300,6 +463,24 @@
       <div id="room-info" class="room-info">Ready to initiate room creation.</div>
     </div>
 
+    <!-- Transcript panel -->
+    <div class="transcript-card">
+      <div class="transcript-header">
+        <span>Transcript</span>
+        <button class="clear-btn" onclick="clearTranscript()">Clear</button>
+      </div>
+      <div id="transcript" class="transcript-container">
+        <div class="transcript-empty" id="transcript-empty">Conversation will appear here once connected.</div>
+      </div>
+    </div>
+
+    <!-- Text message input -->
+    <div class="text-input-row">
+      <input type="text" id="chat-input" placeholder="Type a message to the agent… (Enter to send)" disabled>
+      <button id="send-btn" class="btn btn-send" onclick="sendTextMessage()" disabled>Send</button>
+    </div>
+
+    <!-- Activity log -->
     <div class="logs-card">
       <div class="logs-header">
         <span>Activity Log</span>
@@ -315,6 +496,8 @@
   <script>
     let currentRoom = null;
     let isCalling = false;
+    // Tracks the interim agent transcription bubble currently being updated
+    let interimAgentBubble = null;
 
     const callBtn = document.getElementById("call-btn");
     const statusBadge = document.getElementById("status-badge");
@@ -323,6 +506,14 @@
     const logsEl = document.getElementById("logs");
     const backendUrlInput = document.getElementById("backend-url");
     const audioContainer = document.getElementById("audio-container");
+    const chatInput = document.getElementById("chat-input");
+    const sendBtn = document.getElementById("send-btn");
+    const transcriptEl = document.getElementById("transcript");
+    const transcriptEmpty = document.getElementById("transcript-empty");
+    const useMicCheck = document.getElementById("use-mic-check");
+    const playAudioCheck = document.getElementById("play-audio-check");
+
+    // ───────────────────────── Logging ─────────────────────────
 
     function log(message, type = "info") {
       const item = document.createElement("div");
@@ -334,21 +525,101 @@
       console.log(`[${type.toUpperCase()}] ${message}`);
     }
 
-    function clearLogs() {
-      logsEl.innerHTML = "";
-    }
+    function clearLogs() { logsEl.innerHTML = ""; }
+
+    // ───────────────────────── Status ──────────────────────────
 
     function setStatus(state, message) {
       statusBadge.className = `badge ${state}`;
       statusText.textContent = message;
-
       const dot = statusBadge.querySelector(".indicator-dot");
-      if (state === "connecting") {
-        dot.classList.add("pulse");
-      } else {
-        dot.classList.remove("pulse");
-      }
+      dot.classList.toggle("pulse", state === "connecting");
     }
+
+    // ─────────────────────── Transcript ────────────────────────
+
+    function clearTranscript() {
+      transcriptEl.innerHTML = "";
+      transcriptEmpty.textContent = "Conversation will appear here once connected.";
+      transcriptEl.appendChild(transcriptEmpty);
+      interimAgentBubble = null;
+    }
+
+    function ensureTranscriptVisible() {
+      transcriptEmpty.style.display = "none";
+    }
+
+    /**
+     * Add or update a bubble in the transcript panel.
+     * @param {"me"|"agent"} who
+     * @param {string} text
+     * @param {boolean} isFinal  - when false the bubble is editable/interim
+     * @param {HTMLElement|null} existingBubble - pass to update in place
+     * @returns {HTMLElement} the bubble wrapper element
+     */
+    function addTranscriptBubble(who, text, isFinal = true, existingBubble = null) {
+      ensureTranscriptVisible();
+
+      let wrapper = existingBubble;
+      if (!wrapper) {
+        wrapper = document.createElement("div");
+        wrapper.className = `transcript-bubble ${who}`;
+
+        const label = document.createElement("div");
+        label.className = "bubble-label";
+        label.textContent = who === "me" ? "You" : "Agent";
+        wrapper.appendChild(label);
+
+        const textEl = document.createElement("div");
+        textEl.className = "bubble-text";
+        wrapper.appendChild(textEl);
+
+        transcriptEl.appendChild(wrapper);
+      }
+
+      const textEl = wrapper.querySelector(".bubble-text");
+      textEl.textContent = text;
+      textEl.classList.toggle("interim", !isFinal);
+
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
+      return wrapper;
+    }
+
+    // ─────────────────── Text stream handler ───────────────────
+
+    /**
+     * Register the lk.transcription text stream handler on the room.
+     * Both the user's own STT and the agent's TTS text are delivered here.
+     * - Interim segments: lk.transcription_final === "false"
+     * - Final segments:   lk.transcription_final === "true"
+     */
+    function registerTranscriptionHandler(room) {
+      room.registerTextStreamHandler("lk.transcription", async (reader, participantInfo) => {
+        const attrs = reader.info.attributes || {};
+        const isFinal = attrs["lk.transcription_final"] === "true";
+        const isAgent = participantInfo.identity !== room.localParticipant.identity;
+
+        const text = await reader.readAll();
+        if (!text || !text.trim()) return;
+
+        if (isAgent) {
+          // Update interim bubble in place, replace with final
+          if (!isFinal) {
+            interimAgentBubble = addTranscriptBubble("agent", text, false, interimAgentBubble);
+          } else {
+            interimAgentBubble = addTranscriptBubble("agent", text, true, interimAgentBubble);
+            interimAgentBubble = null; // next agent turn is fresh
+          }
+        } else {
+          // User's own STT transcription (only relevant when mic is on)
+          if (isFinal) {
+            addTranscriptBubble("me", text, true);
+          }
+        }
+      });
+    }
+
+    // ─────────────────────── Call flow ─────────────────────────
 
     async function toggleCall() {
       if (isCalling) {
@@ -374,12 +645,8 @@
       try {
         const resp = await fetch(`${backendBase}/api/livekit-token/`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            name: "Web Caller"
-          })
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "Web Caller" })
         });
 
         if (!resp.ok) {
@@ -406,10 +673,14 @@
           }
         });
 
-        // Setup event handlers
+        // Register transcription handler before connecting so we don't miss events
+        registerTranscriptionHandler(currentRoom);
+
+        // Room events
         currentRoom.on(LivekitClient.RoomEvent.Connected, () => {
           log("Connected to LiveKit room successfully!", "success");
           setStatus("connected", "Connected");
+          enableChatInput(true);
         });
 
         currentRoom.on(LivekitClient.RoomEvent.ParticipantConnected, (participant) => {
@@ -423,9 +694,15 @@
         currentRoom.on(LivekitClient.RoomEvent.TrackSubscribed, (track, publication, participant) => {
           log(`Subscribed to ${track.kind} track from ${participant.identity}`, "success");
           if (track.kind === LivekitClient.Track.Kind.Audio) {
-            const el = track.attach();
-            audioContainer.appendChild(el);
-            log("Attached remote audio playback element.", "info");
+            if (playAudioCheck.checked) {
+              const el = track.attach();
+              audioContainer.appendChild(el);
+              log("Agent audio attached — playing through speakers.", "info");
+            } else {
+              log("Agent audio track received but playback is off (tick 'Play agent audio' to hear).", "info");
+              // Store the track so we can attach it later if the checkbox is ticked
+              track._samvaadPendingAttach = true;
+            }
           }
         });
 
@@ -439,13 +716,17 @@
           handleCallDisconnected();
         });
 
-        // Connect room
+        // Connect to room
         await currentRoom.connect(url, token);
 
-        // Publish local microphone
-        log("Requesting microphone permission & publishing audio...", "info");
-        await currentRoom.localParticipant.setMicrophoneEnabled(true);
-        log("Microphone enabled & published to room.", "success");
+        // Optionally publish microphone
+        if (useMicCheck.checked) {
+          log("Requesting microphone permission & publishing audio...", "info");
+          await currentRoom.localParticipant.setMicrophoneEnabled(true);
+          log("Microphone enabled & published to room.", "success");
+        } else {
+          log("Microphone off (text-only mode). Tick 'Use microphone' before starting a call to enable voice.", "info");
+        }
 
         isCalling = true;
         callBtn.className = "btn btn-danger";
@@ -482,7 +763,9 @@
     function handleCallDisconnected() {
       isCalling = false;
       currentRoom = null;
+      interimAgentBubble = null;
       audioContainer.innerHTML = "";
+      enableChatInput(false);
       callBtn.className = "btn btn-primary";
       callBtn.innerHTML = `
         <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
@@ -495,13 +778,76 @@
       roomInfo.textContent = "Call ended. Ready for next call.";
     }
 
+    // ──────────────── Text message sending ────────────────────
+
+    function enableChatInput(enabled) {
+      chatInput.disabled = !enabled;
+      sendBtn.disabled = !enabled;
+      if (enabled) chatInput.focus();
+    }
+
+    async function sendTextMessage() {
+      if (!currentRoom || !isCalling) return;
+
+      const text = chatInput.value.trim();
+      if (!text) return;
+
+      chatInput.value = "";
+      chatInput.disabled = true;
+      sendBtn.disabled = true;
+
+      try {
+        // Send on the documented lk.chat topic; AgentSession listens to this by default
+        await currentRoom.localParticipant.sendText(text, { topic: "lk.chat" });
+        // Show in transcript immediately (no echo from server for own messages)
+        addTranscriptBubble("me", text, true);
+        log(`Sent text message: "${text}"`, "success");
+      } catch (err) {
+        log(`Failed to send message: ${err.message}`, "error");
+      } finally {
+        chatInput.disabled = false;
+        sendBtn.disabled = false;
+        chatInput.focus();
+      }
+    }
+
+    // Allow sending with Enter key
+    chatInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendTextMessage();
+      }
+    });
+
+    // ──────────── Play-audio checkbox toggle ─────────────────
+
+    playAudioCheck.addEventListener("change", () => {
+      if (!currentRoom) return;
+      if (playAudioCheck.checked) {
+        // Attach any audio tracks that arrived while the checkbox was off
+        for (const [, participant] of currentRoom.remoteParticipants) {
+          for (const [, pub] of participant.trackPublications) {
+            if (pub.track && pub.track.kind === LivekitClient.Track.Kind.Audio) {
+              const el = pub.track.attach();
+              audioContainer.appendChild(el);
+              log("Agent audio attached — playing through speakers.", "info");
+            }
+          }
+        }
+      } else {
+        // Detach all audio elements
+        audioContainer.querySelectorAll("audio").forEach(el => {
+          el.srcObject = null;
+          el.remove();
+        });
+        log("Agent audio playback stopped.", "info");
+      }
+    });
+
     // Cleanup on window close or reload
     window.addEventListener("beforeunload", () => {
-      if (currentRoom) {
-        currentRoom.disconnect();
-      }
+      if (currentRoom) currentRoom.disconnect();
     });
   </script>
 </body>
 </html>
-
