@@ -170,9 +170,17 @@ async def test_entrypoint_registers_client_shutdown_and_passes_to_agent():
         # Verified ClinicClient created once
         mock_client_cls.assert_called_once()
 
-        # Verified shutdown callbacks registered (cancel timers, call_logger, client.aclose)
-        mock_ctx.add_shutdown_callback.assert_any_call(mock_client_instance.aclose)
-        assert mock_ctx.add_shutdown_callback.call_count >= 2
+        # Verified single async shutdown callback registered (coroutine function)
+        mock_ctx.add_shutdown_callback.assert_called_once()
+        shutdown_cb = mock_ctx.add_shutdown_callback.call_args[0][0]
+        import inspect
+        assert inspect.iscoroutinefunction(shutdown_cb)
+
+        # Verified awaiting the callback closes the client cleanly
+        mock_client_instance.aclose = AsyncMock()
+        mock_client_instance.sync_call = AsyncMock()
+        await shutdown_cb("test_reason")
+        mock_client_instance.aclose.assert_awaited_once()
 
         # Verified SamvaadReceptionist received the client, room name, and call_logger
         mock_receptionist_cls.assert_called_once()
@@ -536,3 +544,129 @@ async def test_create_agent_session_wires_timeouts_and_connect_options():
         assert session.conn_options.llm_conn_options.max_retry == 1
         assert session._opts.user_away_timeout == 10.0
         await session.aclose()
+
+
+async def test_registered_shutdown_callback_is_coroutine_and_syncs_turns_and_outcome():
+    """Verify registered shutdown callback is a coroutine function that awaits sync_call before exit."""
+    import inspect
+
+    mock_ctx = MagicMock(spec=JobContext)
+    mock_ctx.connect = AsyncMock()
+    mock_ctx.room = MagicMock()
+    mock_ctx.room.name = "call-room-cb-test"
+    mock_ctx.room.on = MagicMock()
+    mock_ctx.shutdown = MagicMock()
+    mock_ctx.add_shutdown_callback = MagicMock()
+    mock_ctx.proc = MagicMock()
+    mock_ctx.proc.userdata = {}
+
+    mock_client = AsyncMock()
+    mock_client.sync_call = AsyncMock()
+    mock_client.aclose = AsyncMock()
+
+    mock_llm = MagicMock()
+    mock_stream = AsyncMock()
+    mock_stream.collect.return_value = MagicMock(text="Caller booked Dr. Sharma morning slot.")
+    mock_llm.chat.return_value = mock_stream
+
+    with (
+        patch.dict(os.environ, MOCK_ENV, clear=True),
+        patch("main.ClinicClient", return_value=mock_client),
+        patch("main.AgentSession") as mock_session_cls,
+        patch("livekit.plugins.google.LLM", return_value=mock_llm),
+    ):
+        mock_session_instance = MagicMock()
+        mock_session_instance.on = MagicMock()
+        mock_session_instance.start = AsyncMock()
+        mock_session_instance.say = AsyncMock()
+        mock_session_cls.return_value = mock_session_instance
+
+        await entrypoint(mock_ctx)
+
+        # 1. Registered callback exists and is a coroutine function
+        mock_ctx.add_shutdown_callback.assert_called_once()
+        shutdown_cb = mock_ctx.add_shutdown_callback.call_args[0][0]
+        assert inspect.iscoroutinefunction(shutdown_cb)
+
+        # Retrieve CallLogger attached to session
+        call_logger = getattr(mock_session_instance, "call_logger")
+        assert call_logger is not None
+
+        # 2. Populate turns and outcome
+        call_logger.record_tool_result("book_appointment", success=True, phone="9826112345")
+        call_logger.on_conversation_item_added(llm.ChatMessage(role="user", content=["Doctor chahiye"]))
+        call_logger.on_conversation_item_added(llm.ChatMessage(role="assistant", content=["Ji bilkul"]))
+
+        # 3. Invoke shutdown callback
+        await shutdown_cb("session closed")
+
+        # 4. Verify sync_call is awaited with turns, outcome, phone, and room
+        mock_client.sync_call.assert_awaited_once()
+        kwargs = mock_client.sync_call.call_args.kwargs
+        assert kwargs["room_name"] == "call-room-cb-test"
+        assert kwargs["caller_phone"] == "9826112345"
+        assert kwargs["outcome"] == "BOOKED"
+        assert len(kwargs["turns"]) == 2
+        assert kwargs["turns"][0]["role"] == "user"
+        assert kwargs["turns"][1]["role"] == "agent"
+        assert kwargs["summary"] == "Caller booked Dr. Sharma morning slot."
+
+        # 5. Verify client aclose was also awaited
+        mock_client.aclose.assert_awaited_once()
+
+
+async def test_registered_shutdown_callback_syncs_turns_even_when_summary_fails():
+    """Verify sync_call runs with empty summary and full turns when summary generation fails."""
+    import inspect
+
+    mock_ctx = MagicMock(spec=JobContext)
+    mock_ctx.connect = AsyncMock()
+    mock_ctx.room = MagicMock()
+    mock_ctx.room.name = "call-room-summary-fail"
+    mock_ctx.room.on = MagicMock()
+    mock_ctx.shutdown = MagicMock()
+    mock_ctx.add_shutdown_callback = MagicMock()
+    mock_ctx.proc = MagicMock()
+    mock_ctx.proc.userdata = {}
+
+    mock_client = AsyncMock()
+    mock_client.sync_call = AsyncMock()
+    mock_client.aclose = AsyncMock()
+
+    # LLM raises an error during summary generation
+    mock_llm = MagicMock()
+    mock_llm.chat.side_effect = RuntimeError("Gemini 503 Service Unavailable")
+
+    with (
+        patch.dict(os.environ, MOCK_ENV, clear=True),
+        patch("main.ClinicClient", return_value=mock_client),
+        patch("main.AgentSession") as mock_session_cls,
+        patch("livekit.plugins.google.LLM", return_value=mock_llm),
+    ):
+        mock_session_instance = MagicMock()
+        mock_session_instance.on = MagicMock()
+        mock_session_instance.start = AsyncMock()
+        mock_session_instance.say = AsyncMock()
+        mock_session_cls.return_value = mock_session_instance
+
+        await entrypoint(mock_ctx)
+
+        shutdown_cb = mock_ctx.add_shutdown_callback.call_args[0][0]
+        assert inspect.iscoroutinefunction(shutdown_cb)
+
+        call_logger = getattr(mock_session_instance, "call_logger")
+        call_logger.record_tool_result("get_clinic_info", success=True)
+        call_logger.on_conversation_item_added(llm.ChatMessage(role="user", content=["Timing batayein"]))
+        call_logger.on_conversation_item_added(llm.ChatMessage(role="assistant", content=["9 se 7"]))
+
+        # Execute shutdown callback
+        await shutdown_cb("participant disconnected")
+
+        # sync_call MUST still be awaited, falling back to empty summary
+        mock_client.sync_call.assert_awaited_once()
+        kwargs = mock_client.sync_call.call_args.kwargs
+        assert kwargs["room_name"] == "call-room-summary-fail"
+        assert kwargs["outcome"] == "INFO"
+        assert kwargs["summary"] == ""
+        assert len(kwargs["turns"]) == 2
+        mock_client.aclose.assert_awaited_once()

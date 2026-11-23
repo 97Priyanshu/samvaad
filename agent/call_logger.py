@@ -185,16 +185,16 @@ def derive_outcome(
 
 async def generate_summary(
     transcript: str,
-    outcome: str,
+    outcome: str = "",
     llm_instance: Any = None,
-    timeout: float = 5.0,
+    timeout: float = 10.0,
+    fallback: str = "",
 ) -> str:
     """Generate a 1-2 sentence English summary for staff from the final transcript.
 
-    Uses the LLM with a short timeout (~5s). If the LLM call times out, raises,
-    or the transcript is empty, returns a templated summary built from the outcome.
+    Uses the LLM with a timeout of at least 10s. If the LLM call times out, raises,
+    or the transcript is empty, returns the fallback summary (default empty string "").
     """
-    fallback = TEMPLATED_SUMMARIES.get(outcome, "Call completed.")
     if not transcript or not transcript.strip() or llm_instance is None:
         return fallback
 
@@ -241,10 +241,12 @@ class CallLogger:
         client: ClinicClient,
         llm_instance: Any = None,
         started_at: datetime | None = None,
+        llm_timeout: float = 10.0,
     ) -> None:
         self.room_name = room_name
         self.client = client
         self.llm = llm_instance
+        self.llm_timeout = max(10.0, float(llm_timeout))
         self.started_at = (
             started_at.isoformat()
             if started_at is not None
@@ -500,12 +502,22 @@ class CallLogger:
         )
 
         transcript = self.format_transcript()
-        summary = await generate_summary(
-            transcript=transcript,
-            outcome=outcome,
-            llm_instance=self.llm,
-            timeout=5.0,
-        )
+        summary = ""
+        try:
+            summary = await generate_summary(
+                transcript=transcript,
+                outcome=outcome,
+                llm_instance=self.llm,
+                timeout=self.llm_timeout,
+                fallback="",
+            )
+        except Exception as exc:
+            logger.warning(
+                "LLM summary generation failed (%s: %s). Falling back to empty summary.",
+                type(exc).__name__,
+                exc,
+            )
+            summary = ""
 
         await self._sync_with_retry(
             room_name=self.room_name,

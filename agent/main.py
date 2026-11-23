@@ -215,6 +215,7 @@ async def entrypoint(ctx: JobContext) -> None:
         room_name=ctx.room.name,
         client=clinic_client,
         llm_instance=llm_plugin,
+        llm_timeout=max(10.0, config.LLM_TIMEOUT_SECONDS),
     )
     call_logger.attach(session)
     setattr(session, "call_logger", call_logger)
@@ -227,10 +228,16 @@ async def entrypoint(ctx: JobContext) -> None:
             goodbye_timer_task.cancel()
             goodbye_timer_task = None
 
-    # Shutdown callbacks: call_logger first (syncs while client is open), then clinic_client.aclose, cancel timers
-    ctx.add_shutdown_callback(_cancel_timers)
-    ctx.add_shutdown_callback(call_logger.on_shutdown)
-    ctx.add_shutdown_callback(clinic_client.aclose)
+    async def _on_shutdown(reason: str = "") -> None:
+        """Async shutdown callback to finish syncing call logs before closing client and exiting job."""
+        _cancel_timers()
+        try:
+            await call_logger.on_shutdown(reason)
+        finally:
+            await clinic_client.aclose()
+
+    # Register single async shutdown callback so sync_call finishes before job exits
+    ctx.add_shutdown_callback(_on_shutdown)
 
     # 5. Inactivity / Silence Handling: prompt after silence, polite goodbye after configured delay
     async def _on_user_away() -> None:

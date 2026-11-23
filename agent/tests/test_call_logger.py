@@ -487,13 +487,13 @@ class TestFailedSyncHandling:
 
 
 class TestSummaryGeneration:
-    """Test LLM summary generation with 5-second timeout and templated fallbacks."""
+    """Test LLM summary generation with timeout >= 10s and empty summary fallback."""
 
-    async def test_empty_transcript_returns_templated_summary(self) -> None:
-        """Empty transcript returns outcome fallback without calling LLM."""
+    async def test_empty_transcript_returns_empty_summary(self) -> None:
+        """Empty transcript returns fallback empty summary without calling LLM."""
         mock_llm = MagicMock()
         summary = await generate_summary(transcript="", outcome="BOOKED", llm_instance=mock_llm)
-        assert summary == TEMPLATED_SUMMARIES["BOOKED"]
+        assert summary == ""
         mock_llm.chat.assert_not_called()
 
     async def test_llm_summary_success(self) -> None:
@@ -513,8 +513,8 @@ class TestSummaryGeneration:
         )
         assert summary == "Caller booked a morning slot with Dr. Sharma for general checkup."
 
-    async def test_llm_summary_timeout_falls_back_to_templated_summary(self) -> None:
-        """When LLM times out (> 5s), function falls back to templated outcome summary."""
+    async def test_llm_summary_timeout_falls_back_to_empty_summary(self) -> None:
+        """When LLM times out, function falls back to empty summary."""
 
         async def _slow_collect() -> Any:
             await asyncio.sleep(10.0)  # Simulate slow response
@@ -533,10 +533,10 @@ class TestSummaryGeneration:
             llm_instance=mock_llm,
             timeout=0.1,
         )
-        assert summary == TEMPLATED_SUMMARIES["RESCHEDULED"]
+        assert summary == ""
 
-    async def test_llm_exception_falls_back_to_templated_summary(self) -> None:
-        """When LLM raises an API exception, falls back to templated summary."""
+    async def test_llm_exception_falls_back_to_empty_summary(self) -> None:
+        """When LLM raises an API exception, falls back to empty summary."""
         mock_stream = AsyncMock()
         mock_stream.collect.side_effect = RuntimeError("API quota exceeded")
 
@@ -548,7 +548,54 @@ class TestSummaryGeneration:
             outcome="EMERGENCY",
             llm_instance=mock_llm,
         )
-        assert summary == TEMPLATED_SUMMARIES["EMERGENCY"]
+        assert summary == ""
+
+    async def test_generate_summary_default_timeout_is_at_least_10s(self) -> None:
+        """Verify default timeout parameter of generate_summary is at least 10s."""
+        import inspect
+        sig = inspect.signature(generate_summary)
+        timeout_param = sig.parameters["timeout"]
+        assert timeout_param.default >= 10.0
+
+    async def test_custom_fallback_respected(self) -> None:
+        """If a caller passes a specific fallback string, it is returned on failure."""
+        mock_stream = AsyncMock()
+        mock_stream.collect.side_effect = RuntimeError("Failed")
+        mock_llm = MagicMock()
+        mock_llm.chat.return_value = mock_stream
+
+        summary = await generate_summary(
+            transcript="Test",
+            outcome="BOOKED",
+            llm_instance=mock_llm,
+            fallback="Custom fallback summary",
+        )
+        assert summary == "Custom fallback summary"
+
+    async def test_summary_failure_does_not_prevent_sync_call(self) -> None:
+        """A failure in summary generation (exception or timeout) never prevents sync_call from running."""
+        mock_client = AsyncMock(spec=ClinicClient)
+        mock_llm = MagicMock()
+        mock_llm.chat.side_effect = RuntimeError("Gemini connection error")
+
+        logger_inst = CallLogger(
+            room_name="room-summary-failure-resilience",
+            client=mock_client,
+            llm_instance=mock_llm,
+        )
+        logger_inst.record_tool_result("book_appointment", success=True, phone="9826198765")
+        logger_inst.on_conversation_item_added(llm.ChatMessage(role="user", content=["Slot chahiye"]))
+        logger_inst.on_conversation_item_added(llm.ChatMessage(role="assistant", content=["Ji booked"]))
+
+        # Shutdown must complete and sync_call must be called despite summary failure
+        await logger_inst.on_shutdown()
+
+        mock_client.sync_call.assert_awaited_once()
+        kwargs = mock_client.sync_call.call_args.kwargs
+        assert kwargs["summary"] == ""
+        assert kwargs["outcome"] == "BOOKED"
+        assert kwargs["caller_phone"] == "9826198765"
+        assert len(kwargs["turns"]) == 2
 
 
 # ============================================================================
@@ -607,4 +654,4 @@ class TestCallLoggerLifecycle:
         assert len(kwargs["turns"]) == 2
         assert kwargs["turns"][0]["role"] == "user"
         assert kwargs["turns"][1]["role"] == "agent"
-        assert kwargs["summary"] == TEMPLATED_SUMMARIES["BOOKED"]
+        assert kwargs["summary"] == ""
