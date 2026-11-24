@@ -221,6 +221,12 @@ body {
   color: #fde047;
 }
 
+.alert-banner.alert-info {
+  background: rgba(2, 132, 199, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
+}
+
 .alert-icon {
   font-size: 1.1rem;
   flex-shrink: 0;

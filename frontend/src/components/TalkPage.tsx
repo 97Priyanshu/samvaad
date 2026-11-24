@@ -2,11 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useCall } from '../lib/useCall';
 import type { TranscriptMessage } from '../lib/transcript';
+import { pingHealth } from '../lib/tokenService';
 
 export function TalkPage() {
   const {
     callState,
     errorMessage,
+    connectingNotice,
     micError,
     isMicEnabled,
     isAudioPlaybackEnabled,
@@ -24,6 +26,11 @@ export function TalkPage() {
   const [isSending, setIsSending] = useState(false);
   const transcriptBottomRef = useRef<HTMLDivElement>(null);
   const textInputRef = useRef<HTMLInputElement>(null);
+
+  // Wake up sleeping Render backend silently when TalkPage loads
+  useEffect(() => {
+    pingHealth();
+  }, []);
 
   // Auto-scroll transcript on new messages
   useEffect(() => {
@@ -111,6 +118,16 @@ export function TalkPage() {
           )}
         </div>
 
+        {/* Server Wake-up Notice */}
+        {callState === 'connecting' && connectingNotice && (
+          <div className="alert-banner alert-info" role="status">
+            <span className="alert-icon">⏳</span>
+            <div className="alert-content">
+              {connectingNotice}
+            </div>
+          </div>
+        )}
+
         {/* Error Alert */}
         {callState === 'error' && errorMessage && (
           <div className="alert-banner alert-error" role="alert">
@@ -144,7 +161,7 @@ export function TalkPage() {
               >
                 {callState === 'connecting' ? (
                   <>
-                    <span className="spinner" /> Connecting to Samvaad...
+                    <span className="spinner" /> {connectingNotice || 'Connecting to Samvaad...'}
                   </>
                 ) : (
                   <>

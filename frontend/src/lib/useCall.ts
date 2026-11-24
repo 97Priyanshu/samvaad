@@ -6,6 +6,7 @@ import {
   handleUserVoiceTranscription,
 } from './transcript';
 import type { TranscriptMessage } from './transcript';
+import { fetchLivekitToken } from './tokenService';
 
 export type CallState = 'idle' | 'connecting' | 'connected' | 'ended' | 'error';
 export type MicPermissionState = 'prompt' | 'granted' | 'denied';
@@ -23,6 +24,7 @@ export function useCall(options: UseCallOptions = {}) {
 
   const [callState, setCallState] = useState<CallState>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [connectingNotice, setConnectingNotice] = useState<string | null>(null);
   const [micPermission, setMicPermission] = useState<MicPermissionState>('prompt');
   const [micError, setMicError] = useState<string | null>(null);
   const [isMicEnabled, setIsMicEnabled] = useState<boolean>(defaultMicEnabled);
@@ -34,6 +36,7 @@ export function useCall(options: UseCallOptions = {}) {
   const audioElementsRef = useRef<Set<HTMLMediaElement>>(new Set());
   const currentInterimIdRef = useRef<string | null>(null);
   const isAudioPlaybackRef = useRef<boolean>(isAudioPlaybackEnabled);
+  const tokenAbortControllerRef = useRef<AbortController | null>(null);
 
   // Keep ref in sync with state for callbacks
   useEffect(() => {
@@ -54,6 +57,11 @@ export function useCall(options: UseCallOptions = {}) {
 
   const endCall = useCallback(async () => {
     setCallState('ended');
+    setConnectingNotice(null);
+    if (tokenAbortControllerRef.current) {
+      tokenAbortControllerRef.current.abort();
+      tokenAbortControllerRef.current = null;
+    }
     const room = roomRef.current;
     roomRef.current = null;
     currentInterimIdRef.current = null;
@@ -74,32 +82,23 @@ export function useCall(options: UseCallOptions = {}) {
 
     setErrorMessage(null);
     setMicError(null);
+    setConnectingNotice(null);
     setCallState('connecting');
 
+    const abortController = new AbortController();
+    tokenAbortControllerRef.current = abortController;
+
     try {
-      // 1. Request room token from Django backend via dev proxy
-      const response = await fetch('/api/livekit-token/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'Web Caller' }),
+      // 1. Request room token from Django backend with wake-up timeout handling
+      const { token, url, room: receivedRoomName } = await fetchLivekitToken({
+        signal: abortController.signal,
+        onSlow: (msg) => {
+          setConnectingNotice(msg);
+        },
       });
 
-      if (response.status === 429) {
-        throw new Error('Call limit exceeded (429). Too many requests, please wait a minute before trying again.');
-      }
-
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error(data.detail || `Server error (${response.status}) when creating call session.`);
-      }
-
-      const data = await response.json();
-      const { token, url, room: receivedRoomName } = data;
-
-      if (!token || !url) {
-        throw new Error('Invalid token response received from server.');
-      }
-
+      tokenAbortControllerRef.current = null;
+      setConnectingNotice(null);
       setRoomName(receivedRoomName || 'Samvaad Room');
 
       // 2. Instantiate LiveKit Room
@@ -193,6 +192,11 @@ export function useCall(options: UseCallOptions = {}) {
         setIsMicEnabled(false);
       }
     } catch (err: any) {
+      tokenAbortControllerRef.current = null;
+      setConnectingNotice(null);
+      if (err?.message === 'Request was cancelled.') {
+        return;
+      }
       console.error('Call initialization failed:', err);
       setErrorMessage(err.message || 'Failed to connect to the call.');
       setCallState('error');
@@ -284,6 +288,7 @@ export function useCall(options: UseCallOptions = {}) {
   return {
     callState,
     errorMessage,
+    connectingNotice,
     micPermission,
     micError,
     isMicEnabled,

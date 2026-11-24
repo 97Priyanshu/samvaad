@@ -215,3 +215,21 @@ lk agent create --name samvaad-agent --env-file .env.production
    lk agent delete <agent-id>
    ```
 
+---
+
+## 6. Deploy the Frontend on Vercel
+
+The frontend is a React + Vite application configured with `frontend/vercel.json` to proxy `/api/*` requests to the Render backend (`https://samvaad-backend-ts32.onrender.com/api/*`) and rewrite all client-side routes to `index.html`.
+
+### Vercel Project Configuration
+
+1. In the [Vercel Dashboard](https://vercel.com/new), import the Samvaad repository.
+2. Configure the project settings:
+   - **Root Directory**: `frontend`
+   - **Framework Preset**: `Vite`
+   - **Build Command**: `npm run build`
+   - **Output Directory**: `dist`
+3. **Environment Variables**:
+   - **No environment variables needed**. All API requests call relative paths (`/api/...`) which are proxied directly to the Render backend via `frontend/vercel.json`.
+
+
