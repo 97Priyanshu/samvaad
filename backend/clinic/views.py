@@ -1,4 +1,5 @@
 import datetime
+from django.http import JsonResponse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAdminUser
@@ -483,4 +484,15 @@ class LiveKitTokenView(APIView):
             )
 
         return Response(data, status=status.HTTP_200_OK)
+
+
+def health_check(request):
+    """
+    Lightweight GET /api/health/ endpoint that does not touch the database.
+    Used for uptime pinging (e.g. Render spin-up or external pingers).
+    """
+    if request.method != "GET":
+        return JsonResponse({"detail": "Method not allowed"}, status=405)
+    return JsonResponse({"status": "ok"})
+
 

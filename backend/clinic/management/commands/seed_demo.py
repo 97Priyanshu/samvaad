@@ -4,7 +4,7 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from clinic.models import ClinicInfo, Doctor, DoctorWorkingHours
+from clinic.models import ClinicInfo, Doctor, DoctorWorkingHours, Patient
 
 User = get_user_model()
 
@@ -19,14 +19,24 @@ class Command(BaseCommand):
             self._seed_superuser()
             self._seed_doctors_and_hours()
             self._seed_clinic_info()
+            self._seed_fake_patients()
 
         self.stdout.write(self.style.SUCCESS("Demo data successfully seeded!"))
 
     def _seed_superuser(self):
         if not User.objects.filter(is_superuser=True).exists():
-            username = os.getenv("ADMIN_USERNAME", "admin")
-            password = os.getenv("ADMIN_PASSWORD", "admin123")
-            email = os.getenv("ADMIN_EMAIL", "admin@samvaad.local")
+            username = (
+                os.getenv("DJANGO_SUPERUSER_USERNAME")
+                or os.getenv("ADMIN_USERNAME", "admin")
+            )
+            password = (
+                os.getenv("DJANGO_SUPERUSER_PASSWORD")
+                or os.getenv("ADMIN_PASSWORD", "admin123")
+            )
+            email = (
+                os.getenv("DJANGO_SUPERUSER_EMAIL")
+                or os.getenv("ADMIN_EMAIL", "admin@samvaad.local")
+            )
             User.objects.create_superuser(
                 username=username,
                 email=email,
@@ -155,3 +165,17 @@ class Command(BaseCommand):
             )
             action = "Created" if created else "Updated"
             self.stdout.write(f"{action} clinic info: '{info.topic}'")
+
+    def _seed_fake_patients(self):
+        demo_patients = [
+            {"name": "Demo Patient One", "phone": "+919999900001"},
+            {"name": "Demo Patient Two", "phone": "+919999900002"},
+            {"name": "Demo Patient Three", "phone": "+919999900003"},
+        ]
+        for p in demo_patients:
+            patient, created = Patient.objects.update_or_create(
+                phone=p["phone"],
+                defaults={"name": p["name"]},
+            )
+            action = "Created" if created else "Updated"
+            self.stdout.write(f"{action} demo patient: {patient.name} ({patient.phone})")

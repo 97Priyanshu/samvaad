@@ -4,6 +4,8 @@ from rest_framework.authtoken.views import obtain_auth_token
 from . import views
 
 urlpatterns = [
+    # Health check (lightweight uptime ping, no DB, no auth)
+    path("health/", views.health_check, name="health_check"),
     # Auth & LiveKit Token
     path("auth/token/", obtain_auth_token, name="api_token_auth"),
     path("livekit-token/", views.LiveKitTokenView.as_view(), name="livekit_token"),
