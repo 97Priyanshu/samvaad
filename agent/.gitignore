@@ -1,0 +1,4 @@
+# Ignore all local environment files except examples
+.env*
+!.env.example
+!.env.production.example

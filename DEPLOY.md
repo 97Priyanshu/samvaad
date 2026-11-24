@@ -134,3 +134,84 @@ python manage.py seed_demo
 ```
 
 This command is safe to run repeatedly. If `DJANGO_SUPERUSER_USERNAME` and `DJANGO_SUPERUSER_PASSWORD` are set, it automatically creates the superuser as well.
+
+---
+
+## 5. Deploy the agent to LiveKit Cloud
+
+LiveKit Cloud hosts and auto-scales containerized voice agent workers via the LiveKit CLI (`lk agent create`). The agent container is built from `agent/Dockerfile`.
+
+### A. Prerequisites
+
+1. **Install LiveKit CLI (`lk`)**:
+   - **macOS / Linux**:
+     ```bash
+     curl -sSL https://get.livekit.io/cli | bash
+     ```
+   - **Windows** (PowerShell via Scoop or direct binary download):
+     ```powershell
+     scoop install livekit-cli
+     ```
+     Or download the Windows binary from the [LiveKit CLI GitHub Releases](https://github.com/livekit/livekit-cli/releases) and place `lk.exe` in your `PATH`.
+
+2. **Authenticate with LiveKit Cloud**:
+   Authenticate the CLI with your LiveKit Cloud account:
+   ```bash
+   lk cloud auth
+   ```
+   Or set your project context with project credentials:
+   ```bash
+   lk project set-default <project-name>
+   ```
+
+### B. Deploy the Agent (`lk agent create`)
+
+Navigate to the `agent/` directory:
+```bash
+cd agent
+```
+
+Deploy the agent worker to LiveKit Cloud using `lk agent create`:
+```bash
+lk agent create \
+  --name samvaad-agent \
+  --secret BACKEND_BASE_URL="https://samvaad-backend.onrender.com" \
+  --secret AGENT_API_KEY="<your-agent-api-key>" \
+  --secret SARVAM_API_KEY="<your-sarvam-api-key>" \
+  --secret GEMINI_API_KEY="<your-gemini-api-key>" \
+  --secret LOG_LEVEL="INFO"
+```
+
+Alternatively, if you created `agent/.env.production` from `agent/.env.production.example`:
+```bash
+lk agent create --name samvaad-agent --env-file .env.production
+```
+
+> **Note on Injected Credentials**: Do **not** pass `LIVEKIT_URL`, `LIVEKIT_API_KEY`, or `LIVEKIT_API_SECRET`. LiveKit Cloud automatically injects those credentials into the running worker container.
+>
+> **Note on Logging**: Always ensure `LOG_LEVEL="INFO"` is set in production to prevent sensitive patient phone numbers in tool call arguments from appearing in logs.
+
+### C. Monitor and Manage the Deployed Agent
+
+1. **List running agents and check deployment status**:
+   ```bash
+   lk agent list
+   ```
+
+2. **Stream live agent container logs**:
+   ```bash
+   lk agent logs --name samvaad-agent
+   # or by agent ID:
+   lk agent logs <agent-id>
+   ```
+
+3. **Update secrets or configuration without deleting**:
+   ```bash
+   lk agent update <agent-id> --secret LOG_LEVEL="INFO"
+   ```
+
+4. **Delete or tear down the agent**:
+   ```bash
+   lk agent delete <agent-id>
+   ```
+

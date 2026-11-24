@@ -1,5 +1,8 @@
 .venv/
 .env
+agent/.env.*
+!agent/.env.example
+!agent/.env.production.example
 __pycache__/
 *.pyc
 *.pyo

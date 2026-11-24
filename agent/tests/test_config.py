@@ -205,3 +205,22 @@ def test_tool_filler_enabled_setting():
         with patch.dict(os.environ, custom_env, clear=True):
             settings = load_config(reload=True, load_env=False)
             assert settings.TOOL_FILLER_ENABLED is expected
+
+
+def test_config_loads_with_no_env_file_present_using_real_env():
+    """Verify config loads successfully when no .env file exists and values come from environment."""
+    with patch.dict(os.environ, MOCK_VALID_ENV, clear=True):
+        settings = load_config(env_path="nonexistent_test.env", reload=True, load_env=True)
+        assert settings.LIVEKIT_URL == "wss://test.livekit.cloud"
+        assert settings.BACKEND_BASE_URL == "http://127.0.0.1:8000"
+
+
+def test_config_fails_fast_when_no_env_file_present_and_variable_missing():
+    """Verify clear fail-fast error when no .env file exists and a required variable is missing."""
+    incomplete_env = {k: v for k, v in MOCK_VALID_ENV.items() if k != "AGENT_API_KEY"}
+    with patch.dict(os.environ, incomplete_env, clear=True):
+        with pytest.raises(ValueError) as exc_info:
+            load_config(env_path="nonexistent_test.env", reload=True, load_env=True)
+        assert "Missing required environment variable(s)" in str(exc_info.value)
+        assert "AGENT_API_KEY" in str(exc_info.value)
+

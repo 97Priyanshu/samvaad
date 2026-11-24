@@ -1,0 +1,28 @@
+# Exclude environment files and secrets
+.env*
+
+# Exclude virtual environments and Python bytecode
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Exclude test suites, evaluation scenarios, and benchmarks
+tests/
+scenarios/
+scripts/
+
+# Exclude local HTML test runner tools
+tools/
+
+# Exclude logs and pytest caches
+*.log
+logs/
+.pytest_cache/
+
+# Exclude Git metadata and docs
+.git/
+.gitignore
+Dockerfile
+README.md

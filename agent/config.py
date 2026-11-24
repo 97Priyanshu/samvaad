@@ -88,15 +88,17 @@ def load_config(
         # Determine .env path: explicit path, or agent/.env, or cwd/.env
         if env_path is not None:
             target_path = Path(env_path)
+            if target_path.exists():
+                load_dotenv(dotenv_path=target_path, override=override)
         else:
             agent_dir = Path(__file__).resolve().parent
             target_path = agent_dir / ".env"
 
-        if target_path.exists():
-            load_dotenv(dotenv_path=target_path, override=override)
-        else:
-            # Fall back to default search if agent/.env doesn't exist
-            load_dotenv(override=override)
+            if target_path.exists():
+                load_dotenv(dotenv_path=target_path, override=override)
+            else:
+                # Fall back to default search if agent/.env doesn't exist
+                load_dotenv(override=override)
 
     # Check for backward-compatibility aliases
     if not os.environ.get("BACKEND_BASE_URL") and os.environ.get("BACKEND_URL"):
