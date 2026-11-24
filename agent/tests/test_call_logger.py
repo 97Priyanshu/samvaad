@@ -203,18 +203,13 @@ class TestTurnAndMetricAssembly:
         assert turn["total_latency_ms"] is None
 
     def test_agent_turn_total_latency_definition(self, mock_client: AsyncMock) -> None:
-        """Agent turn calculates total latency as: EOU delay + LLM TTFT + TTS TTFB."""
+        """Agent turn calculates total latency from user turn commit to first agent audio."""
         logger_inst = CallLogger(room_name="test-room-2", client=mock_client)
 
-        # 1. User turn arrives with EOU delay = 0.150s (150ms)
-        eou = EOUMetrics(
-            timestamp=100.0,
-            end_of_utterance_delay=0.150,
-            transcription_delay=0.120,
-            on_user_turn_completed_delay=0.01,
-        )
-        logger_inst.on_metrics_collected(eou)
+        # 1. User turn committed at t = 100.0 with STT delay = 120ms
         user_msg = llm.ChatMessage(role="user", content=["Haan, book kar do"])
+        user_msg.created_at = 100.0
+        user_msg.metrics = {"transcript_delay": 0.120}
         logger_inst.on_conversation_item_added(user_msg)
 
         # 2. LLM TTFT arrives = 0.220s (220ms)
@@ -247,11 +242,12 @@ class TestTurnAndMetricAssembly:
         )
         logger_inst.on_metrics_collected(tts_m)
 
-        # 4. Agent message item arrives
+        # 4. Agent message item arrives with first audio at t = 100.5 (500 ms total latency)
         agent_msg = llm.ChatMessage(
             role="assistant",
             content=["Ji, appointment confirm ho gayi hai."],
         )
+        agent_msg.metrics = {"started_speaking_at": 100.5}
         logger_inst.on_conversation_item_added(agent_msg)
 
         assert len(logger_inst.turns) == 2
@@ -261,8 +257,96 @@ class TestTurnAndMetricAssembly:
         assert agent_turn["stt_ms"] is None
         assert agent_turn["llm_ttft_ms"] == 220
         assert agent_turn["tts_ttfb_ms"] == 130
-        # Total latency = EOU (150) + LLM TTFT (220) + TTS TTFB (130) = 500 ms
+        # Total latency = 100.5 - 100.0 = 500 ms
         assert agent_turn["total_latency_ms"] == 500
+
+    def test_agent_turn_total_latency_includes_tool_and_two_llm_calls(
+        self, mock_client: AsyncMock
+    ) -> None:
+        """Total latency includes tool time and both LLM calls (~10.7 s total vs 7.3 s second-LLM-only)."""
+        logger_inst = CallLogger(room_name="test-room-tool-latency", client=mock_client)
+
+        # User confirms booking at t = 100.0
+        user_msg = llm.ChatMessage(role="user", content=["Haan, book kar do"])
+        user_msg.created_at = 100.0
+        user_msg.metrics = {"transcript_delay": 0.250}
+        logger_inst.on_conversation_item_added(user_msg)
+
+        # Record slow tool execution (e.g. book_appointment takes ~1.2 s)
+        logger_inst.record_tool_result("book_appointment", success=True, phone="9826123456")
+
+        # Second LLM TTFT arrives (e.g. 6.8s)
+        llm_m = LLMMetrics(
+            label="gemini",
+            request_id="llm-call-2",
+            timestamp=109.5,
+            duration=7.0,
+            ttft=6.800,
+            cancelled=False,
+            completion_tokens=25,
+            prompt_tokens=80,
+            prompt_cached_tokens=0,
+            total_tokens=105,
+            tokens_per_second=15.0,
+        )
+        logger_inst.on_metrics_collected(llm_m)
+
+        # TTS TTFB arrives (0.35s)
+        tts_m = TTSMetrics(
+            label="sarvam",
+            request_id="tts-call-2",
+            timestamp=110.4,
+            ttfb=0.350,
+            duration=1.2,
+            audio_duration=1.5,
+            cancelled=False,
+            characters_count=50,
+            streamed=True,
+        )
+        logger_inst.on_metrics_collected(tts_m)
+
+        # Agent first audio frame plays at t = 110.7 (10.7 s after caller stopped speaking)
+        agent_msg = llm.ChatMessage(
+            role="assistant",
+            content=["Aapki appointment Dr. Sharma ke saath book ho gayi hai."],
+        )
+        agent_msg.metrics = {"started_speaking_at": 110.7}
+        logger_inst.on_conversation_item_added(agent_msg)
+
+        agent_turn = logger_inst.turns[1]
+        assert agent_turn["role"] == "agent"
+        # Keeps llm_ttft_ms and tts_ttfb_ms as they are
+        assert agent_turn["llm_ttft_ms"] == 6800
+        assert agent_turn["tts_ttfb_ms"] == 350
+        # Total latency reflects full 10.7 s from user turn commit to first agent audio
+        assert agent_turn["total_latency_ms"] == 10700
+
+    def test_stt_ms_from_transcript_delay_log_record(self, mock_client: AsyncMock) -> None:
+        """stt_ms is captured from LiveKit logger transcript_delay extra attribute."""
+        logger_inst = CallLogger(room_name="test-room-stt-log", client=mock_client)
+        mock_session = MagicMock()
+        logger_inst.attach(mock_session)
+
+        try:
+            # LiveKit logs transcript_delay at DEBUG level
+            livekit_logger = logging.getLogger("livekit.agents")
+            orig_level = livekit_logger.level
+            livekit_logger.setLevel(logging.DEBUG)
+            try:
+                livekit_logger.debug(
+                    "received user transcript",
+                    extra={"transcript_delay": 0.354, "language": "hi"},
+                )
+
+                user_msg = llm.ChatMessage(role="user", content=["Clinic kab khulta hai?"])
+                logger_inst.on_conversation_item_added(user_msg)
+
+                assert len(logger_inst.turns) == 1
+                assert logger_inst.turns[0]["stt_ms"] == 354
+            finally:
+                livekit_logger.setLevel(orig_level)
+        finally:
+            logger_inst.detach()
 
     def test_metrics_arriving_after_conversation_item_are_backfilled(
         self, mock_client: AsyncMock
@@ -270,8 +354,9 @@ class TestTurnAndMetricAssembly:
         """When metrics events fire slightly after conversation_item_added, they backfill properly."""
         logger_inst = CallLogger(room_name="test-room-backfill", client=mock_client)
 
-        # User message arrives first
+        # User message arrives first at t = 10.0
         user_msg = llm.ChatMessage(role="user", content=["Hello"])
+        user_msg.created_at = 10.0
         logger_inst.on_conversation_item_added(user_msg)
         assert logger_inst.turns[0]["stt_ms"] is None
 
@@ -287,20 +372,13 @@ class TestTurnAndMetricAssembly:
         logger_inst.on_metrics_collected(stt_m)
         assert logger_inst.turns[0]["stt_ms"] == 175
 
-        # EOU delay arrives
-        eou = EOUMetrics(
-            timestamp=10.1,
-            end_of_utterance_delay=0.100,
-            transcription_delay=0.175,
-            on_user_turn_completed_delay=0.01,
-        )
-        logger_inst.on_metrics_collected(eou)
-
-        # Agent message arrives first
+        # Agent message arrives first at t = 10.4 (400 ms latency)
         agent_msg = llm.ChatMessage(role="assistant", content=["Namaste!"])
+        agent_msg.created_at = 10.4
+        agent_msg.metrics = {"tts_node_ttfb": 0.100}
         logger_inst.on_conversation_item_added(agent_msg)
         assert logger_inst.turns[1]["llm_ttft_ms"] is None
-        assert logger_inst.turns[1]["total_latency_ms"] is None
+        assert logger_inst.turns[1]["total_latency_ms"] == 400
 
         # LLM TTFT arrives
         llm_m = LLMMetrics(
@@ -318,22 +396,6 @@ class TestTurnAndMetricAssembly:
         )
         logger_inst.on_metrics_collected(llm_m)
         assert logger_inst.turns[1]["llm_ttft_ms"] == 200
-
-        # TTS TTFB arrives
-        tts_m = TTSMetrics(
-            label="sarvam",
-            request_id="tts-1",
-            timestamp=10.5,
-            ttfb=0.100,
-            duration=0.8,
-            audio_duration=0.9,
-            cancelled=False,
-            characters_count=20,
-            streamed=True,
-        )
-        logger_inst.on_metrics_collected(tts_m)
-        assert logger_inst.turns[1]["tts_ttfb_ms"] == 100
-        # Now all 3 are available: 100 + 200 + 100 = 400 ms
         assert logger_inst.turns[1]["total_latency_ms"] == 400
 
 

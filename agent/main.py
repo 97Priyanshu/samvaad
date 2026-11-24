@@ -34,7 +34,7 @@ from livekit.plugins import google, sarvam
 
 from call_logger import CallLogger
 from clinic_client import ClinicClient
-from config import get_config
+from config import configure_logging, get_config
 from prompts import (
     GREETING,
     LLM_ERROR_APOLOGY,
@@ -136,6 +136,7 @@ def prewarm(proc: JobProcess) -> None:
     Eliminates cold-start latency and prevents SSL context initialization from stalling event loop.
     """
     config = get_config()
+    configure_logging(config.LOG_LEVEL)
     proc.userdata["stt"] = sarvam.STT(
         language=config.SARVAM_STT_LANGUAGE,
         model=config.SARVAM_STT_MODEL,

@@ -37,6 +37,8 @@ def test_config_loads_successfully_when_all_variables_present():
         assert settings.USER_AWAY_TIMEOUT_SECONDS == 10.0
         assert settings.SILENCE_GOODBYE_DELAY_SECONDS == 15.0
         assert settings.LLM_TIMEOUT_SECONDS == 12.0
+        assert settings.TOOL_FILLER_ENABLED is True
+        assert settings.LOG_LEVEL == "INFO"
 
 
 def test_custom_gemini_thinking_level_and_max_output_tokens():
@@ -154,3 +156,52 @@ def test_backend_url_fallback_for_backward_compatibility():
     with patch.dict(os.environ, env, clear=True):
         settings = load_config(reload=True, load_env=False)
         assert settings.BACKEND_BASE_URL == "http://backend.internal:8000"
+
+
+def test_log_level_configuration():
+    """Verify custom LOG_LEVEL values are properly parsed and configure samvaad loggers."""
+    import logging
+
+    for level_name in ["DEBUG", "WARNING", "ERROR", "CRITICAL"]:
+        custom_env = dict(MOCK_VALID_ENV)
+        custom_env["LOG_LEVEL"] = level_name
+
+        with patch.dict(os.environ, custom_env, clear=True):
+            settings = load_config(reload=True, load_env=False)
+            assert settings.LOG_LEVEL == level_name
+            expected_num = getattr(logging, level_name)
+            assert logging.getLogger("samvaad").level == expected_num
+            assert logging.getLogger("samvaad.agent").level == expected_num
+            assert logging.getLogger("samvaad.tools").level == expected_num
+
+
+def test_invalid_log_level_raises_error():
+    """Verify invalid LOG_LEVEL raises ValueError naming allowed values."""
+    invalid_env = dict(MOCK_VALID_ENV)
+    invalid_env["LOG_LEVEL"] = "INVALID_LEVEL"
+
+    with patch.dict(os.environ, invalid_env, clear=True):
+        with pytest.raises(ValueError) as exc_info:
+            load_config(reload=True, load_env=False)
+        msg = str(exc_info.value)
+        assert "Invalid LOG_LEVEL" in msg
+        assert "DEBUG" in msg
+        assert "INFO" in msg
+
+
+def test_tool_filler_enabled_setting():
+    """Verify TOOL_FILLER_ENABLED is parsed correctly for boolean flags."""
+    for raw_val, expected in [
+        ("false", False),
+        ("0", False),
+        ("no", False),
+        ("true", True),
+        ("1", True),
+        ("yes", True),
+    ]:
+        custom_env = dict(MOCK_VALID_ENV)
+        custom_env["TOOL_FILLER_ENABLED"] = raw_val
+
+        with patch.dict(os.environ, custom_env, clear=True):
+            settings = load_config(reload=True, load_env=False)
+            assert settings.TOOL_FILLER_ENABLED is expected

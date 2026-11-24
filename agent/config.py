@@ -6,6 +6,7 @@ with clear error messages if required variables are missing.
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,6 +59,12 @@ class Settings:
     USER_AWAY_TIMEOUT_SECONDS: float = 10.0
     SILENCE_GOODBYE_DELAY_SECONDS: float = 15.0
     LLM_TIMEOUT_SECONDS: float = 12.0
+
+    # Spoken filler for slow tools
+    TOOL_FILLER_ENABLED: bool = True
+
+    # Logging level
+    LOG_LEVEL: str = "INFO"
 
 
 _SETTINGS: Settings | None = None
@@ -164,6 +171,18 @@ def load_config(
             f"Must be at least 10.0 seconds (Gemini API requires a minimum deadline of 10s)."
         )
 
+    # Validate TOOL_FILLER_ENABLED
+    filler_raw = os.environ.get("TOOL_FILLER_ENABLED", "true").strip().lower()
+    tool_filler_enabled = filler_raw in ("true", "1", "yes")
+
+    # Validate LOG_LEVEL
+    log_level_raw = os.environ.get("LOG_LEVEL", "INFO").strip().upper()
+    valid_log_levels = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+    if log_level_raw not in valid_log_levels:
+        raise ValueError(
+            f"Invalid LOG_LEVEL: '{log_level_raw}'. Allowed values are: {', '.join(valid_log_levels)}."
+        )
+
     settings = Settings(
         LIVEKIT_URL=os.environ["LIVEKIT_URL"].strip(),
         LIVEKIT_API_KEY=os.environ["LIVEKIT_API_KEY"].strip(),
@@ -184,10 +203,28 @@ def load_config(
         USER_AWAY_TIMEOUT_SECONDS=user_away_timeout,
         SILENCE_GOODBYE_DELAY_SECONDS=silence_goodbye_delay,
         LLM_TIMEOUT_SECONDS=llm_timeout,
+        TOOL_FILLER_ENABLED=tool_filler_enabled,
+        LOG_LEVEL=log_level_raw,
     )
+
+    configure_logging(settings.LOG_LEVEL)
 
     _SETTINGS = settings
     return settings
+
+
+def configure_logging(level: str | None = None) -> None:
+    """Configure agent's own loggers to respect the configured LOG_LEVEL."""
+    lvl = (level or getattr(get_config(), "LOG_LEVEL", "INFO")).upper()
+    numeric_level = getattr(logging, lvl, logging.INFO)
+    logging.getLogger("samvaad").setLevel(numeric_level)
+    for name in (
+        "samvaad.agent",
+        "samvaad.call_logger",
+        "samvaad.tools",
+        "samvaad.clinic_client",
+    ):
+        logging.getLogger(name).setLevel(numeric_level)
 
 
 def get_config() -> Settings:

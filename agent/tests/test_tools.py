@@ -932,3 +932,151 @@ async def test_privacy_no_api_keys_or_full_phone_numbers_in_logs(
     # The secret API key must not appear in any log
     assert fake_key not in all_logs
 
+
+# ============================================================================
+# 10. Spoken Filler Tests
+# ============================================================================
+
+
+def test_filler_phrases_selection_and_variety() -> None:
+    """Verify filler phrases are defined and selection avoids consecutive duplicates."""
+    from tools import FILLER_PHRASES, get_next_filler_phrase
+
+    assert len(FILLER_PHRASES) >= 3
+    for phrase in FILLER_PHRASES:
+        assert isinstance(phrase, str)
+        assert len(phrase.strip()) > 0
+
+    # Consecutive picks must not repeat
+    last = None
+    for _ in range(20):
+        current = get_next_filler_phrase(last_phrase=last)
+        assert current in FILLER_PHRASES
+        if last is not None and len(FILLER_PHRASES) > 1:
+            assert current != last
+        last = current
+
+
+async def test_maybe_speak_filler_triggers_say(mock_run_context: MagicMock) -> None:
+    """Verify maybe_speak_filler calls session.say with allow_interruptions and add_to_chat_ctx=False."""
+    from tools import maybe_speak_filler
+
+    mock_run_context.session.say = MagicMock(return_value=MagicMock())
+    mock_run_context.speech_handle = MagicMock(id="speech-123")
+
+    phrase = maybe_speak_filler(mock_run_context)
+    assert phrase is not None
+    mock_run_context.session.say.assert_called_once_with(
+        phrase,
+        allow_interruptions=True,
+        add_to_chat_ctx=False,
+    )
+
+
+async def test_maybe_speak_filler_disabled_by_config(mock_run_context: MagicMock) -> None:
+    """Verify maybe_speak_filler does not speak when TOOL_FILLER_ENABLED is false."""
+    from tools import maybe_speak_filler
+
+    mock_run_context.session.say = MagicMock()
+    mock_run_context.speech_handle = MagicMock(id="speech-disabled")
+
+    with patch("tools.get_config") as mock_cfg:
+        mock_cfg.return_value.TOOL_FILLER_ENABLED = False
+        result = maybe_speak_filler(mock_run_context)
+        assert result is None
+        mock_run_context.session.say.assert_not_called()
+
+
+async def test_maybe_speak_filler_not_spoken_twice(mock_run_context: MagicMock) -> None:
+    """Verify filler is spoken at most once per turn/speech."""
+    from tools import maybe_speak_filler
+
+    mock_run_context.session.say = MagicMock(return_value=MagicMock())
+    mock_run_context.speech_handle = MagicMock(id="speech-dup-check")
+
+    # First call speaks
+    res1 = maybe_speak_filler(mock_run_context)
+    assert res1 is not None
+    assert mock_run_context.session.say.call_count == 1
+
+    # Second call in same turn is skipped
+    res2 = maybe_speak_filler(mock_run_context)
+    assert res2 is None
+    assert mock_run_context.session.say.call_count == 1
+
+
+async def test_slow_tools_trigger_filler_only_when_confirmed(
+    tools: ClinicTools, mock_client: AsyncMock, mock_run_context: MagicMock
+) -> None:
+    """Verify slow tools trigger filler when starting actual work, but not when unconfirmed."""
+    from clinic_client import Appointment, Doctor, Patient
+
+    mock_run_context.session.say = MagicMock(return_value=MagicMock())
+    mock_run_context.speech_handle = MagicMock(id="speech-slow-tools")
+
+    # 1. book_appointment with confirmed=False: NO filler spoken
+    mock_run_context.session.say.reset_mock()
+    await tools.book_appointment(
+        doctor_id=1,
+        start_time="2027-01-04T09:00:00+05:30",
+        patient_name="Rajesh",
+        patient_phone="9826123456",
+        confirmed=False,
+        context=mock_run_context,
+    )
+    mock_run_context.session.say.assert_not_called()
+
+    # 2. cancel_appointment with confirmed=False: NO filler spoken
+    mock_run_context.session.say.reset_mock()
+    await tools.cancel_appointment(
+        appointment_id=1,
+        caller_phone="9826123456",
+        confirmed=False,
+        context=mock_run_context,
+    )
+    mock_run_context.session.say.assert_not_called()
+
+    # 3. reschedule_appointment with confirmed=False: NO filler spoken
+    mock_run_context.session.say.reset_mock()
+    await tools.reschedule_appointment(
+        appointment_id=1,
+        new_start_time="2027-01-04T10:00:00+05:30",
+        caller_phone="9826123456",
+        confirmed=False,
+        context=mock_run_context,
+    )
+    mock_run_context.session.say.assert_not_called()
+
+    # 4. get_available_slots: DOES speak filler
+    mock_run_context.session.say.reset_mock()
+    mock_run_context.speech_handle = MagicMock(id="speech-slots")
+    mock_run_context._filler_spoken = False
+    mock_run_context.session._filler_spoken_this_turn = False
+    mock_client.get_available_slots.return_value = ["2027-01-04T09:00:00+05:30"]
+    await tools.get_available_slots(doctor_id=1, date="2027-01-04", context=mock_run_context)
+    assert mock_run_context.session.say.call_count == 1
+
+    # 5. book_appointment with confirmed=True: DOES speak filler
+    mock_run_context.session.say.reset_mock()
+    mock_run_context.speech_handle = MagicMock(id="speech-book")
+    mock_run_context._filler_spoken = False
+    mock_run_context.session._filler_spoken_this_turn = False
+    mock_client.book_appointment.return_value = Appointment(
+        id=10,
+        doctor=Doctor(id=1, name="Sharma", specialty="Cardiology"),
+        patient=Patient(id=1, name="Rajesh", phone="9826123456"),
+        start_time="2027-01-04T09:00:00+05:30",
+        end_time="2027-01-04T09:15:00+05:30",
+        status="BOOKED",
+    )
+    await tools.book_appointment(
+        doctor_id=1,
+        start_time="2027-01-04T09:00:00+05:30",
+        patient_name="Rajesh",
+        patient_phone="9826123456",
+        confirmed=True,
+        context=mock_run_context,
+    )
+    assert mock_run_context.session.say.call_count == 1
+
+

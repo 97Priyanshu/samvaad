@@ -26,8 +26,11 @@ Rules enforced:
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
+import inspect
 import logging
+import random
 import time
 from typing import Any
 
@@ -42,8 +45,114 @@ from clinic_client import (
     SlotUnavailable,
     ValidationFailed,
 )
+from config import get_config
 
 logger = logging.getLogger("samvaad.tools")
+
+# Short Hindi filler phrases spoken immediately when slow tools start to avoid silence
+FILLER_PHRASES: tuple[str, ...] = (
+    "एक सेकंड, मैं देखता हूँ।",
+    "जी, मैं अभी चेक करता हूँ।",
+    "एक पल रुकिए, मैं देखता हूँ।",
+    "जी, एक सेकंड दीजिए।",
+)
+
+_last_filler_phrase: str | None = None
+
+
+def get_next_filler_phrase(last_phrase: str | None = None) -> str:
+    """Pick a short Hindi filler phrase ensuring it does not repeat the previous one."""
+    global _last_filler_phrase
+    avoid = last_phrase if last_phrase is not None else _last_filler_phrase
+    candidates = [p for p in FILLER_PHRASES if p != avoid]
+    if not candidates:
+        candidates = list(FILLER_PHRASES)
+    chosen = random.choice(candidates)
+    if last_phrase is None:
+        _last_filler_phrase = chosen
+    return chosen
+
+
+def maybe_speak_filler(
+    context: RunContext | None = None,
+    fallback_agent: Any = None,
+) -> str | None:
+    """Trigger a non-blocking spoken filler phrase if enabled and not already spoken.
+
+    Ensures filler is:
+    - spoken right away when a slow tool starts
+    - not spoken twice in the same turn/speech
+    - not blocking the tool execution
+    - optional via TOOL_FILLER_ENABLED config setting (default true)
+    """
+    try:
+        cfg = get_config()
+        if not getattr(cfg, "TOOL_FILLER_ENABLED", True):
+            return None
+    except Exception:
+        pass
+
+    session = None
+    if context is not None:
+        session = getattr(context, "session", None)
+    if session is None and fallback_agent is not None:
+        session = getattr(fallback_agent, "session", None)
+
+    if session is None or not hasattr(session, "say"):
+        return None
+
+    # Check if filler was already spoken in this speech/turn
+    speech_handle = getattr(context, "speech_handle", None) if context is not None else None
+    speech_id = getattr(speech_handle, "id", None) if speech_handle is not None else None
+
+    last_speech_id = getattr(session, "_last_filler_speech_id", None)
+    if (
+        isinstance(speech_id, str)
+        and isinstance(last_speech_id, str)
+        and last_speech_id == speech_id
+    ):
+        return None
+
+    if getattr(session, "_filler_spoken_this_turn", None) is True:
+        return None
+
+    if context is not None and getattr(context, "_filler_spoken", None) is True:
+        return None
+
+    phrase = get_next_filler_phrase()
+    try:
+        # Mark as spoken before calling say to prevent race conditions
+        setattr(session, "_filler_spoken_this_turn", True)
+        if isinstance(speech_id, str):
+            setattr(session, "_last_filler_speech_id", speech_id)
+        if context is not None:
+            setattr(context, "_filler_spoken", True)
+        setattr(session, "_filler_active", True)
+
+        res = session.say(phrase, allow_interruptions=True, add_to_chat_ctx=False)
+
+        def _on_filler_done(handle: Any = None) -> None:
+            setattr(session, "_filler_active", False)
+
+        if hasattr(res, "add_done_callback"):
+            res.add_done_callback(_on_filler_done)
+        elif inspect.iscoroutine(res):
+            async def _wrap_coro() -> None:
+                try:
+                    await res
+                finally:
+                    _on_filler_done()
+
+            asyncio.create_task(_wrap_coro())
+        else:
+            _on_filler_done()
+
+        logger.info("Spoke filler phrase for slow tool: '%s'", phrase)
+        return phrase
+    except Exception as exc:
+        logger.debug("Failed to speak filler (ignored): %s", exc)
+        setattr(session, "_filler_active", False)
+        return None
 
 
 def format_slot_time(iso_str: str) -> str:
@@ -202,6 +311,7 @@ class ClinicToolsMixin:
         """
         start_time = time.perf_counter()
         tool_name = "get_available_slots"
+        maybe_speak_filler(context, fallback_agent=self)
         cl = _extract_call_logger(context, fallback_agent=self)
         try:
             slots = await self.client.get_available_slots(doctor_id=doctor_id, date=date)
@@ -299,6 +409,7 @@ class ClinicToolsMixin:
                 "and ask for explicit confirmation before calling this tool with confirmed=True."
             )
 
+        maybe_speak_filler(context, fallback_agent=self)
         try:
             room_name = _extract_room_name(context, fallback_agent=self)
             appt = await self.client.book_appointment(
@@ -478,6 +589,7 @@ class ClinicToolsMixin:
                 "before calling this tool with confirmed=True."
             )
 
+        maybe_speak_filler(context, fallback_agent=self)
         try:
             appt = await self.client.cancel_appointment(
                 appointment_id=appointment_id,
@@ -571,6 +683,7 @@ class ClinicToolsMixin:
                 "before calling this tool with confirmed=True."
             )
 
+        maybe_speak_filler(context, fallback_agent=self)
         try:
             appt = await self.client.reschedule_appointment(
                 appointment_id=appointment_id,
@@ -838,7 +951,10 @@ class ClinicTools(ClinicToolsMixin):
 __all__ = [
     "ClinicTools",
     "ClinicToolsMixin",
+    "FILLER_PHRASES",
     "format_appointment_datetime",
     "format_slot_time",
+    "get_next_filler_phrase",
+    "maybe_speak_filler",
 ]
 

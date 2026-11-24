@@ -5,10 +5,12 @@ TTS TTFB, total response latency), outcome determination, and LLM summary,
 then synchronizes the complete call log to the Django backend on session shutdown.
 
 Key responsibilities:
-1. Turn & metric collection: Listen to `conversation_item_added` and `metrics_collected`
-   events, matching per-turn latency best-effort. Fields remain None when unavailable.
-   Total latency is calculated strictly as:
-       total_latency = end_of_utterance_delay + LLM TTFT + TTS TTFB
+1. Turn & metric collection: Listen to `conversation_item_added`, `metrics_collected`,
+   and `agent_state_changed` events, matching per-turn latency best-effort.
+   Fields remain None when unavailable (never guessed).
+   Total latency is measured strictly as the elapsed time from the end of the
+   caller's speech (user turn committed) to the first agent audio, ensuring it
+   fully includes tool execution and both LLM calls.
 2. Deterministic outcome derivation based on tool success:
    - booked -> BOOKED
    - reschedule -> RESCHEDULED
@@ -259,11 +261,15 @@ class CallLogger:
         self.succeeded_tools: list[ToolResult] = []
 
         # Intermediate metric tracking for turns
-        self._pending_eou_delay: float | None = None
-        self._last_agent_eou_delay: float | None = None
+        self._pending_user_turn_committed_at: float | None = None
+        self._last_user_turn_committed_at: float | None = None
+        self._pending_agent_first_audio_at: float | None = None
+        self._last_agent_audio_start_time: float | None = None
         self._pending_stt_delay: float | None = None
         self._pending_llm_ttft: float | None = None
         self._pending_tts_ttfb: float | None = None
+        self._stt_log_handler: logging.Handler | None = None
+        self._session: Any | None = None
 
         self._synced: bool = False
         self._sync_lock = asyncio.Lock()
@@ -297,34 +303,77 @@ class CallLogger:
 
     def attach(self, session: Any) -> None:
         """Attach event listeners to an active AgentSession."""
+        self._session = session
         session.on("conversation_item_added", self.on_conversation_item_added)
         session.on("metrics_collected", self.on_metrics_collected)
+        session.on("agent_state_changed", self.on_agent_state_changed)
+        self._install_stt_log_handler()
+
+    def detach(self) -> None:
+        """Detach event listeners and log handlers."""
+        if self._stt_log_handler is not None:
+            for logger_name in ("livekit.agents", "livekit.agents.voice"):
+                try:
+                    logging.getLogger(logger_name).removeHandler(self._stt_log_handler)
+                except Exception:
+                    pass
+            self._stt_log_handler = None
+
+    def _install_stt_log_handler(self) -> None:
+        """Install logging handler on livekit.agents to capture transcript_delay from audio recognition."""
+        if self._stt_log_handler is not None:
+            return
+
+        class _TranscriptDelayHandler(logging.Handler):
+            def __init__(self, callback: Any) -> None:
+                super().__init__()
+                self.callback = callback
+
+            def emit(self, record: logging.LogRecord) -> None:
+                delay = getattr(record, "transcript_delay", None)
+                if delay is not None and isinstance(delay, (int, float)) and delay > 0:
+                    self.callback(float(delay))
+
+        self._stt_log_handler = _TranscriptDelayHandler(self.record_transcript_delay)
+        for logger_name in ("livekit.agents", "livekit.agents.voice"):
+            livekit_logger = logging.getLogger(logger_name)
+            livekit_logger.addHandler(self._stt_log_handler)
+
+    def record_transcript_delay(self, delay: float) -> None:
+        """Record transcript delay reported for user speech."""
+        if delay is not None and delay > 0:
+            self._pending_stt_delay = float(delay)
+            if self.turns and self.turns[-1]["role"] == "user" and self.turns[-1]["stt_ms"] is None:
+                self.turns[-1]["stt_ms"] = int(round(delay * 1000))
+
+    def on_agent_state_changed(self, ev: Any) -> None:
+        """Handle agent_state_changed events to capture first agent audio start."""
+        new_state = getattr(ev, "new_state", None)
+        if new_state == "speaking":
+            if self._session is not None and getattr(self._session, "_filler_active", False):
+                # Ignore filler speech
+                return
+            created_at = getattr(ev, "created_at", None)
+            now_ts = float(created_at) if created_at is not None else time.perf_counter()
+            if self._pending_agent_first_audio_at is None:
+                self._pending_agent_first_audio_at = now_ts
+                self._last_agent_audio_start_time = now_ts
 
     def on_metrics_collected(self, ev: Any) -> None:
         """Handle LiveKit metrics_collected events (EOU, STT, LLM, TTS)."""
         metric = getattr(ev, "metrics", ev)
 
         if isinstance(metric, EOUMetrics) or getattr(metric, "type", None) == "eou_metrics":
-            eou_delay = getattr(metric, "end_of_utterance_delay", None)
-            if eou_delay is not None and eou_delay >= 0:
-                self._pending_eou_delay = eou_delay
-                if self.turns and self.turns[-1]["role"] == "agent" and self.turns[-1]["total_latency_ms"] is None:
-                    self._last_agent_eou_delay = eou_delay
-                    self._try_recalculate_agent_turn_total_latency(self.turns[-1])
-
             tx_delay = getattr(metric, "transcription_delay", None)
+            if tx_delay is None:
+                tx_delay = getattr(metric, "transcript_delay", None)
             if tx_delay is not None and tx_delay > 0:
-                self._pending_stt_delay = tx_delay
-                # If the previous turn is a user turn waiting for stt_ms, backfill it
-                if self.turns and self.turns[-1]["role"] == "user" and self.turns[-1]["stt_ms"] is None:
-                    self.turns[-1]["stt_ms"] = int(round(tx_delay * 1000))
+                self.record_transcript_delay(tx_delay)
 
         elif isinstance(metric, STTMetrics) or getattr(metric, "type", None) == "stt_metrics":
             duration = getattr(metric, "duration", None)
             if duration is not None and duration > 0:
-                self._pending_stt_delay = duration
-                if self.turns and self.turns[-1]["role"] == "user" and self.turns[-1]["stt_ms"] is None:
-                    self.turns[-1]["stt_ms"] = int(round(duration * 1000))
+                self.record_transcript_delay(duration)
 
         elif isinstance(metric, LLMMetrics) or getattr(metric, "type", None) == "llm_metrics":
             ttft = getattr(metric, "ttft", None)
@@ -333,7 +382,6 @@ class CallLogger:
                 # If an agent turn was just recorded without llm_ttft_ms, backfill it
                 if self.turns and self.turns[-1]["role"] == "agent" and self.turns[-1]["llm_ttft_ms"] is None:
                     self.turns[-1]["llm_ttft_ms"] = int(round(ttft * 1000))
-                    self._try_recalculate_agent_turn_total_latency(self.turns[-1])
 
         elif isinstance(metric, TTSMetrics) or getattr(metric, "type", None) == "tts_metrics":
             ttfb = getattr(metric, "ttfb", None)
@@ -389,17 +437,37 @@ class CallLogger:
                 if match:
                     self.caller_phone = match.group(0).strip()
 
-            # STT latency matching
-            stt_delay = item_metrics.get("transcription_delay")
+            # Reset filler state on session for new user turn
+            if self._session is not None:
+                setattr(self._session, "_filler_spoken_this_turn", False)
+                setattr(self._session, "_last_filler_speech_id", None)
+
+            # STT latency matching (from transcript_delay, transcription_delay, or pending delay)
+            stt_delay = item_metrics.get("transcript_delay")
+            if stt_delay is None:
+                stt_delay = item_metrics.get("transcription_delay")
+            if stt_delay is None and hasattr(item, "extra"):
+                stt_delay = (getattr(item, "extra", {}) or {}).get("transcript_delay")
             if stt_delay is None:
                 stt_delay = self._pending_stt_delay
 
             stt_ms = int(round(stt_delay * 1000)) if stt_delay is not None and stt_delay > 0 else None
             self._pending_stt_delay = None
 
-            # Capture end of turn delay if provided directly on user ChatMessage
-            if item_metrics.get("end_of_turn_delay") is not None:
-                self._pending_eou_delay = item_metrics["end_of_turn_delay"]
+            # Capture user turn committed timestamp (end of caller speech)
+            user_committed_at: float | None = None
+            if item_metrics.get("user_turn_committed_at") is not None:
+                user_committed_at = float(item_metrics["user_turn_committed_at"])
+            elif item_metrics.get("stopped_speaking_at") is not None:
+                user_committed_at = float(item_metrics["stopped_speaking_at"])
+            elif hasattr(item, "created_at") and getattr(item, "created_at", None) is not None:
+                user_committed_at = float(item.created_at)
+
+            self._pending_user_turn_committed_at = (
+                user_committed_at if user_committed_at is not None else time.perf_counter()
+            )
+            self._last_user_turn_committed_at = self._pending_user_turn_committed_at
+            self._pending_agent_first_audio_at = None
 
             turn = {
                 "role": "user",
@@ -426,19 +494,41 @@ class CallLogger:
             tts_ttfb_ms = int(round(tts_ttfb * 1000)) if tts_ttfb is not None and tts_ttfb >= 0 else None
             self._pending_tts_ttfb = None
 
-            # Calculate total latency strictly as: end-of-utterance delay + LLM TTFT + TTS TTFB
+            # Measure total latency: end of caller's speech (user turn committed) to first agent audio
             total_latency_ms: int | None = None
+
+            # Retrieve first agent audio timestamp from item metrics or captured event
+            agent_first_audio_at: float | None = None
+            if item_metrics.get("first_audio_at") is not None:
+                agent_first_audio_at = float(item_metrics["first_audio_at"])
+            elif item_metrics.get("started_speaking_at") is not None:
+                agent_first_audio_at = float(item_metrics["started_speaking_at"])
+            elif self._pending_agent_first_audio_at is not None:
+                agent_first_audio_at = self._pending_agent_first_audio_at
+            elif (
+                tts_ttfb_ms is not None
+                and hasattr(item, "created_at")
+                and getattr(item, "created_at", None) is not None
+            ):
+                agent_first_audio_at = float(item.created_at)
+
+            # Calculate total latency if both timestamps are measured and valid
             if (
-                self._pending_eou_delay is not None
-                and llm_ttft is not None
-                and tts_ttfb is not None
+                self._pending_user_turn_committed_at is not None
+                and agent_first_audio_at is not None
+                and agent_first_audio_at >= self._pending_user_turn_committed_at
             ):
                 total_latency_ms = int(
-                    round((self._pending_eou_delay + llm_ttft + tts_ttfb) * 1000)
+                    round((agent_first_audio_at - self._pending_user_turn_committed_at) * 1000)
                 )
-                self._last_agent_eou_delay = None
-            else:
-                self._last_agent_eou_delay = self._pending_eou_delay
+            elif item_metrics.get("total_latency_ms") is not None:
+                total_latency_ms = int(item_metrics["total_latency_ms"])
+
+            if agent_first_audio_at is not None:
+                self._last_agent_audio_start_time = agent_first_audio_at
+
+            self._pending_user_turn_committed_at = None
+            self._pending_agent_first_audio_at = None
 
             turn = {
                 "role": "agent",
@@ -450,22 +540,16 @@ class CallLogger:
             }
             self.turns.append(turn)
 
-            # EOU delay applies to the immediately following agent response only
-            self._pending_eou_delay = None
-
     def _try_recalculate_agent_turn_total_latency(self, turn: dict[str, Any]) -> None:
-        """Attempt to compute total latency if EOU, LLM TTFT, and TTS TTFB become available."""
+        """Attempt to compute total latency if first agent audio timestamp becomes available."""
         if turn.get("total_latency_ms") is not None:
             return
 
-        eou = self._last_agent_eou_delay
-        llm_ms = turn.get("llm_ttft_ms")
-        tts_ms = turn.get("tts_ttfb_ms")
+        audio_at = self._last_agent_audio_start_time or self._pending_agent_first_audio_at
+        user_committed = self._last_user_turn_committed_at
 
-        if eou is not None and llm_ms is not None and tts_ms is not None:
-            eou_ms = int(round(eou * 1000))
-            turn["total_latency_ms"] = eou_ms + llm_ms + tts_ms
-            self._last_agent_eou_delay = None
+        if audio_at is not None and user_committed is not None and audio_at >= user_committed:
+            turn["total_latency_ms"] = int(round((audio_at - user_committed) * 1000))
 
     def derive_outcome(self) -> str:
         """Derive the deterministic outcome for this call."""
@@ -490,6 +574,7 @@ class CallLogger:
                 return
             self._synced = True
 
+        self.detach()
         self.ended_at = datetime.now(timezone.utc).isoformat()
         outcome = self.derive_outcome()
 
