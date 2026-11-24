@@ -35,6 +35,18 @@ def compute_settings(env):
         if render_origin not in csrf_trusted:
             csrf_trusted.append(render_origin)
 
+    cors_origins_env = env.get("CORS_ALLOWED_ORIGINS")
+    if cors_origins_env is not None and cors_origins_env.strip():
+        cors_allowed_origins = [
+            origin.strip().rstrip('/')
+            for origin in cors_origins_env.split(',')
+            if origin.strip().rstrip('/')
+        ]
+    else:
+        cors_allowed_origins = [
+            'http://localhost:5173',
+        ]
+
     default_db_url = (
         f"postgresql://{env.get('DB_USER', 'clinic')}:{env.get('DB_PASSWORD', 'clinic_pass')}"
         f"@{env.get('DB_HOST', 'localhost')}:{env.get('DB_PORT', '5433')}/{env.get('DB_NAME', 'clinic')}"
@@ -51,6 +63,7 @@ def compute_settings(env):
         "SECRET_KEY": secret_key,
         "ALLOWED_HOSTS": allowed_hosts,
         "CSRF_TRUSTED_ORIGINS": csrf_trusted,
+        "CORS_ALLOWED_ORIGINS": cors_allowed_origins,
         "DB_CONFIG": db_config,
     }
 
@@ -121,3 +134,28 @@ class TestSettingsLogic:
         assert result["DB_CONFIG"]["PORT"] == 5433
         assert result["DB_CONFIG"]["NAME"] == "clinic"
         assert result["DB_CONFIG"]["HOST"] == "localhost"
+
+    def test_cors_allowed_origins_default_to_localhost_5173(self):
+        result = compute_settings({
+            "DEBUG": "True",
+        })
+        assert result["CORS_ALLOWED_ORIGINS"] == ["http://localhost:5173"]
+
+    def test_cors_allowed_origins_parsing_and_trimming(self):
+        result = compute_settings({
+            "DEBUG": "True",
+            "CORS_ALLOWED_ORIGINS": " http://localhost:5173/ , https://samvaad-dusky.vercel.app/ , https://preview.example.com ",
+        })
+        assert result["CORS_ALLOWED_ORIGINS"] == [
+            "http://localhost:5173",
+            "https://samvaad-dusky.vercel.app",
+            "https://preview.example.com",
+        ]
+
+    def test_cors_allowed_origins_empty_string_falls_back_to_default(self):
+        result = compute_settings({
+            "DEBUG": "True",
+            "CORS_ALLOWED_ORIGINS": "   ",
+        })
+        assert result["CORS_ALLOWED_ORIGINS"] == ["http://localhost:5173"]
+

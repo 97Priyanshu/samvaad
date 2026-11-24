@@ -4,6 +4,7 @@
  * Never logs credentials or tokens.
  */
 
+import { apiUrl } from './api';
 import type { CallData } from './metrics';
 
 const STAFF_TOKEN_STORAGE_KEY = 'samvaad_staff_auth_token';
@@ -77,7 +78,7 @@ export function isStaffAuthenticated(): boolean {
  * Never logs username, password, or token.
  */
 export async function loginStaff(username: string, password: string): Promise<string> {
-  const response = await fetch('/api/auth/token/', {
+  const response = await fetch(apiUrl('/api/auth/token/'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -141,7 +142,9 @@ export async function staffFetch(
     headers.set('Authorization', `Token ${token}`);
   }
 
-  const response = await fetch(input, {
+  const resolvedInput = typeof input === 'string' ? apiUrl(input) : input;
+
+  const response = await fetch(resolvedInput, {
     ...init,
     headers,
   });
@@ -165,7 +168,7 @@ export async function staffFetch(
  * Fetches all recorded calls from GET /api/calls/.
  */
 export async function fetchStaffCalls(onUnauthorized?: UnauthorizedCallback): Promise<CallData[]> {
-  const response = await staffFetch('/api/calls/', undefined, onUnauthorized);
+  const response = await staffFetch(apiUrl('/api/calls/'), undefined, onUnauthorized);
   if (!response.ok) {
     throw new Error(`Failed to load calls (HTTP ${response.status})`);
   }

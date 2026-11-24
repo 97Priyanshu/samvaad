@@ -1,3 +1,4 @@
+import { apiUrl } from './api';
 import { staffFetch, type UnauthorizedCallback } from './staffAuth';
 
 export type TicketCategory =
@@ -193,7 +194,7 @@ export function formatTicketDate(iso?: string | null): string {
 export async function fetchStaffTickets(
   onUnauthorized?: UnauthorizedCallback
 ): Promise<TicketData[]> {
-  const response = await staffFetch('/api/tickets/', undefined, onUnauthorized);
+  const response = await staffFetch(apiUrl('/api/tickets/'), undefined, onUnauthorized);
   if (!response.ok) {
     throw new Error(`Failed to load tickets (HTTP ${response.status})`);
   }
@@ -214,7 +215,7 @@ export async function updateStaffTicket(
   onUnauthorized?: UnauthorizedCallback
 ): Promise<TicketData> {
   const response = await staffFetch(
-    `/api/tickets/${id}/`,
+    apiUrl(`/api/tickets/${id}/`),
     {
       method: 'PATCH',
       headers: {

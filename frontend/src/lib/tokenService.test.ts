@@ -30,7 +30,7 @@ describe('pingHealth', () => {
     expect(result).toBe(true);
     expect(mockFetch).toHaveBeenCalledWith(
       '/api/health/',
-      expect.objectContaining({ method: 'GET' })
+      expect.objectContaining({ method: 'GET', mode: 'no-cors' })
     );
   });
 
@@ -49,6 +49,17 @@ describe('pingHealth', () => {
 
     const result = await pingHealth(mockFetch as unknown as typeof fetch);
     expect(result).toBe(false);
+  });
+
+  it('returns true when health endpoint responds with opaque response in mode no-cors', async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 0,
+      type: 'opaque',
+    });
+
+    const result = await pingHealth(mockFetch as unknown as typeof fetch);
+    expect(result).toBe(true);
   });
 });
 
@@ -254,5 +265,95 @@ describe('fetchLivekitToken', () => {
     externalController.abort();
 
     await expect(tokenPromise).rejects.toThrow('Request was cancelled.');
+  });
+
+  it('retries on network error every ~3s, shows WAKEUP_MESSAGE via onSlow, and succeeds when server wakes up', async () => {
+    const onSlow = vi.fn();
+    const mockFetch = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          token: 'woken-token',
+          url: 'wss://samvaad.livekit.cloud',
+          room: 'call-room-wake',
+        }),
+      });
+
+    const tokenPromise = fetchLivekitToken({
+      fetchFn: mockFetch as unknown as typeof fetch,
+      onSlow,
+      retryDelayMs: 3000,
+    });
+
+    // First attempt immediately failed with network error; onSlow called with WAKEUP_MESSAGE
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSlow).toHaveBeenCalledWith(WAKEUP_MESSAGE);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Advance 3s for retry 1 (which also fails with network error)
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+
+    // Advance 3s for retry 2 (which succeeds)
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+
+    const result = await tokenPromise;
+    expect(result).toEqual({
+      token: 'woken-token',
+      url: 'wss://samvaad.livekit.cloud',
+      room: 'call-room-wake',
+    });
+  });
+
+  it('keeps retrying on persistent network errors and gives up after 90 seconds timeout', async () => {
+    const onSlow = vi.fn();
+    const mockFetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+
+    const tokenPromise = fetchLivekitToken({
+      fetchFn: mockFetch as unknown as typeof fetch,
+      onSlow,
+      timeoutMs: 90000,
+      retryDelayMs: 3000,
+    });
+
+    const assertionPromise = expect(tokenPromise).rejects.toThrow(
+      'Server took too long to respond (timed out after 90 seconds). Please try again.'
+    );
+
+    // Advance 90 seconds in 3-second steps
+    for (let i = 0; i < 30; i++) {
+      await vi.advanceTimersByTimeAsync(3000);
+    }
+
+    await assertionPromise;
+    expect(onSlow).toHaveBeenCalledWith(WAKEUP_MESSAGE);
+  });
+
+  it('does NOT retry on HTTP errors such as 429 or 500', async () => {
+    const mockFetch429 = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+    });
+
+    await expect(
+      fetchLivekitToken({ fetchFn: mockFetch429 as unknown as typeof fetch })
+    ).rejects.toThrow('Call limit exceeded (429)');
+    expect(mockFetch429).toHaveBeenCalledTimes(1);
+
+    const mockFetch500 = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ detail: 'Internal Database Crash' }),
+    });
+
+    await expect(
+      fetchLivekitToken({ fetchFn: mockFetch500 as unknown as typeof fetch })
+    ).rejects.toThrow('Internal Database Crash');
+    expect(mockFetch500).toHaveBeenCalledTimes(1);
   });
 });

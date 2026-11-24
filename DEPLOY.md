@@ -18,6 +18,7 @@ This guide describes how to deploy the Samvaad backend on Render (Free Web Servi
 | `CSRF_TRUSTED_ORIGINS` | **Yes** | Comma-separated trusted origins (e.g. `https://*.onrender.com`). |
 | `DATABASE_URL` | **Yes** | PostgreSQL connection string (auto-injected by Render Postgres). |
 | `AGENT_API_KEY` | **Yes** | Shared authentication key for agent-facing API endpoints. |
+| `CORS_ALLOWED_ORIGINS` | Optional | Comma-separated allowed frontend origins (e.g. `https://samvaad-dusky.vercel.app`, defaults to `http://localhost:5173`). |
 | `LIVEKIT_URL` | **Yes** | LiveKit cloud WebSocket URL (`wss://...`). |
 | `LIVEKIT_API_KEY` | **Yes** | LiveKit API Key for issuing room tokens. |
 | `LIVEKIT_API_SECRET` | **Yes** | LiveKit API Secret for issuing room tokens. |
@@ -103,6 +104,7 @@ Celery and Redis are **not used** by any runtime request path in the backend:
    - `ALLOWED_HOSTS`: `.onrender.com`
    - `CSRF_TRUSTED_ORIGINS`: `https://*.onrender.com`
    - `DATABASE_URL`: `<paste Internal Database URL from Step 1>`
+   - `CORS_ALLOWED_ORIGINS`: `https://samvaad-dusky.vercel.app`
    - `AGENT_API_KEY`: `<generate a secure random API key>`
    - `LIVEKIT_URL`: `<your-livekit-url>`
    - `LIVEKIT_API_KEY`: `<your-livekit-api-key>`
@@ -219,7 +221,7 @@ lk agent create --name samvaad-agent --env-file .env.production
 
 ## 6. Deploy the Frontend on Vercel
 
-The frontend is a React + Vite application configured with `frontend/vercel.json` to proxy `/api/*` requests to the Render backend (`https://samvaad-backend-ts32.onrender.com/api/*`) and rewrite all client-side routes to `index.html`.
+The frontend is a React + Vite application that connects directly to the Render backend via CORS, with client-side routes handled by `frontend/vercel.json` SPA rewrite to `index.html`.
 
 ### Vercel Project Configuration
 
@@ -230,6 +232,14 @@ The frontend is a React + Vite application configured with `frontend/vercel.json
    - **Build Command**: `npm run build`
    - **Output Directory**: `dist`
 3. **Environment Variables**:
-   - **No environment variables needed**. All API requests call relative paths (`/api/...`) which are proxied directly to the Render backend via `frontend/vercel.json`.
+   - `VITE_API_BASE_URL`: Set to `https://samvaad-backend-ts32.onrender.com` (no trailing slash).
+   - In local development, leave `VITE_API_BASE_URL` unset (empty) so requests default to relative paths and utilize the Vite dev proxy (`http://127.0.0.1:8000`).
+
+### Backend CORS Configuration on Render
+
+On Render (Dashboard > `samvaad-backend` > **Environment**):
+- Set `CORS_ALLOWED_ORIGINS` to `https://samvaad-dusky.vercel.app` (trim trailing slashes).
+- If using multiple origins (e.g. preview deployments or local dev testing against staging), separate them with commas:
+  `https://samvaad-dusky.vercel.app,http://localhost:5173`
 
 
